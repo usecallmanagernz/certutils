@@ -12,9 +12,12 @@ import binascii
 from datetime import datetime
 import time
 import getopt
+import enum
 import traceback
 
-from lxml import etree
+from lxml import etree as ElementParser
+from lxml.builder import E as ElementBuilder
+
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import ciphers, hashes, serialization
@@ -22,469 +25,330 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa, ec
 from cryptography.hazmat.primitives.ciphers import algorithms, modes
 
 
-HEADER_VERSION = 1
-HEADER_LENGTH = 2
-HEADER_SIGNER_INFO = 3
-HEADER_SIGNER_NAME = 4
-HEADER_SERIAL_NUMBER = 5
-HEADER_ISSUER_NAME = 6
-HEADER_SIGNATURE_INFO = 7
-HEADER_HASH_ALGORITHM = 8
-HEADER_SIGNATURE_ALGORITHM_INFO = 9
-HEADER_SIGNATURE_ALGORITHM = 10
-HEADER_SIGNATURE_MODULUS = 11
-HEADER_SIGNATURE = 12
-HEADER_PADDING = 13
-HEADER_FILENAME = 14
-HEADER_TIMESTAMP = 15
-HEADER_ENCRYPTION_INFO = 16
-HEADER_ENCRYPTION_IV_INFO = 17
-HEADER_ENCRYPTION_UNKNOWN1 = 18
-HEADER_ENCRYPTION_IV = 19
-HEADER_ENCRYPTION_PADDING = 20
-HEADER_ENCRYPTION_KEY_INFO = 21
-HEADER_ENCRYPTION_UNKNOWN2 = 22
-HEADER_ENCRYPTION_KEY_SIZE = 23
-HEADER_ENCRYPTION_KEY_ALGORITHM = 24
-HEADER_ENCRYPTION_KEY = 25
-HEADER_ENCRYPTION_HASH_ALGORITHM = 26
-HEADER_ENCRYPTION_HASH = 27
-
-HASH_SHA1 = 1
-HASH_SHA256 = 2
-HASH_SHA512 = 3
-
-
 class ProgramError(Exception):
     pass
 
 
-def parse_enc_file(enc_file, tftp_certificate_file):
+class Header(enum.IntEnum):
+    VERSION = 1
+    LENGTH = 2
+    SIGNER_INFO = 3
+    SIGNER_NAME = 4
+    SERIAL_NUMBER = 5
+    ISSUER_NAME = 6
+    SIGNATURE_INFO = 7
+    HASH_ALGORITHM = 8
+    SIGNATURE_ALGORITHM_INFO = 9
+    SIGNATURE_ALGORITHM = 10
+    SIGNATURE_MODULUS = 11
+    SIGNATURE = 12
+    PADDING = 13
+    FILENAME = 14
+    TIMESTAMP = 15
+    ENCRYPTION_INFO = 16
+    ENCRYPTION_IV_INFO = 17
+    ENCRYPTION_UNKNOWN1 = 18
+    ENCRYPTION_IV = 19
+    ENCRYPTION_PADDING = 20
+    ENCRYPTION_KEY_INFO = 21
+    ENCRYPTION_UNKNOWN2 = 22
+    ENCRYPTION_KEY_SIZE = 23
+    ENCRYPTION_KEY_ALGORITHM = 24
+    ENCRYPTION_KEY = 25
+    ENCRYPTION_HASH_ALGORITHM = 26
+    ENCRYPTION_HASH = 27
+
+
+class Version(enum.IntEnum):
+    ENC_MAJOR = 2
+    ENC_MINOR = 0
+    SGN_MAJOR = 1
+    SGN_MINOR = 0
+
+
+class HashAlgorithm(enum.IntEnum):
+    SHA1 = 1
+    SHA256 = 2
+    SHA512 = 3
+
+
+def parse_file(enc_file, tftp_certificate_file):
     try:
-        with open(enc_file, 'rb') as file:
-            tlv_data = file.read()
+        with open(enc_file, "rb") as file:
+            enc_data = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    tlv_index = 0
+    tag_index = 0
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", enc_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
+    if tag != Header.VERSION:
+        raise ProgramError(f"Tag is not header version: {tag}")
 
-    (major, minor) = struct.unpack_from('B B', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_version = ".".join(map(str, struct.unpack_from("B B", enc_data, tag_index)))
+    tag_index += tag_length
 
-    version = f'{major}.{minor}'
-    print(f'Version:                     {version}')
+    print(f"Version:                     {header_version}")
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", enc_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Tag is not header length: {tag}")
 
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_length = struct.unpack_from("> H", enc_data, tag_index)[0]
+    tag_index += tag_length
 
-    print(f'Header Length:               {header_length} bytes')
+    print(f"Header Length:               {header_length} bytes")
 
     hash_algorithm = None
     signature_index = None
     signature_length = None
 
-    while tlv_index < header_length:
-        tlv_tag = tlv_data[tlv_index]
-        tlv_index += 1
+    while tag_index < header_length:
+        tag = enc_data[tag_index]
+        tag_index += 1
 
-        if tlv_tag == HEADER_PADDING:
+        if tag == Header.PADDING:
             continue
 
-        (tlv_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-        tlv_index += 2
+        tag_length = struct.unpack_from("> H", enc_data, tag_index)[0]
+        tag_index += 2
 
-        if tlv_tag in (HEADER_SIGNER_INFO, HEADER_SIGNATURE_INFO, HEADER_SIGNATURE_ALGORITHM_INFO,
-                       HEADER_ENCRYPTION_INFO, HEADER_ENCRYPTION_IV_INFO, HEADER_ENCRYPTION_KEY_INFO):
+        if not tag_length:
+            raise ProgramError("Invalid header tag length")
+
+        if tag in (Header.SIGNER_INFO, Header.SIGNATURE_INFO, Header.SIGNATURE_ALGORITHM_INFO,
+                   Header.ENCRYPTION_INFO, Header.ENCRYPTION_IV_INFO, Header.ENCRYPTION_KEY_INFO):
             continue
 
-        if tlv_tag == HEADER_SIGNER_NAME:
-            signer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            signer_name = signer_name[:-1].decode('utf-8')
+        match tag, enc_data[tag_index:tag_index + tag_length]:
+            case Header.SIGNER_NAME, signer_name:
+                signer_name = signer_name[:-1].decode()
 
-            print(f'Signer Name:                 {signer_name}')
+                print(f"Signer Name:                 {signer_name}")
 
-        elif tlv_tag == HEADER_SERIAL_NUMBER:
-            serial_number = binascii.hexlify(tlv_data[tlv_index:tlv_index + tlv_length])
-            serial_number = serial_number.decode('utf-8')
+            case Header.SERIAL_NUMBER, serial_number:
+                serial_number = binascii.hexlify(serial_number).decode()
 
-            print(f'Serial Number:               {serial_number}')
+                print(f"Serial Number:               {serial_number}")
 
-        elif tlv_tag == HEADER_ISSUER_NAME:
-            issuer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            issuer_name = issuer_name[:-1].decode('utf-8')
+            case Header.ISSUER_NAME, issuer_name:
+                issuer_name = issuer_name[:-1].decode()
 
-            print(f'Issuer Name:                 {issuer_name}')
+                print(f"Issuer Name:                 {issuer_name}")
 
-        elif tlv_tag == HEADER_HASH_ALGORITHM:
-            hash_algorithm = tlv_data[tlv_index]
+            case Header.HASH_ALGORITHM, hash_algorithm:
+                hash_algorithm = struct.unpack("B", hash_algorithm)[0]
 
-            print('Digest Algorithm:            ', end = '')
+                print("Digest Algorithm:            ", end = "")
 
-            if hash_algorithm == HASH_SHA1:
-                print('SHA1')
-            elif hash_algorithm == HASH_SHA512:
-                print('SHA512')
-            else:
-                print(f'{hash_algorithm}')
+                match hash_algorithm:
+                    case HashAlgorithm.SHA1:
+                        print("SHA1")
+                    case HashAlgorithm.SHA512:
+                        print("SHA512")
+                    case _:
+                        print(f"{hash_algorithm}")
 
-        elif tlv_tag in (HEADER_SIGNATURE_ALGORITHM, HEADER_SIGNATURE_MODULUS):
-            pass
+            case Header.SIGNATURE_ALGORITHM | Header.SIGNATURE_MODULUS, _:
+                pass
 
-        elif tlv_tag == HEADER_SIGNATURE:
-            signature = tlv_data[tlv_index:tlv_index + tlv_length]
+            case Header.SIGNATURE, signature:
+                print(f"Signature:                   {len(signature)} bytes")
 
-            print(f'Signature:                   {len(signature)} bytes')
+                signature_index = tag_index - 3
+                signature_length = tag_length
 
-            signature_index = tlv_index - 3
-            signature_length = tlv_length
+            case Header.FILENAME, filename:
+                filename = filename[:-1].decode()
 
-        elif tlv_tag == HEADER_FILENAME:
-            filename = tlv_data[tlv_index:tlv_index + tlv_length]
-            filename = filename[:-1].decode('utf-8')
+                print(f"Filename:                    {filename}")
 
-            print(f'Filename:                    {filename}')
+            case Header.TIMESTAMP, timestamp:
+                timestamp = datetime.fromtimestamp(struct.unpack("> I", timestamp)[0])
 
-        elif tlv_tag == HEADER_TIMESTAMP:
-            (timestamp,) = struct.unpack_from('> I', tlv_data, tlv_index)
-            timestamp = datetime.fromtimestamp(timestamp)
+                print(timestamp.strftime("Timestamp:                   %Y-%m-%d %H:%M:%S"))
 
-            print(timestamp.strftime('Timestamp:                   %Y-%m-%d %H:%M:%S'))
+            case Header.ENCRYPTION_UNKNOWN1 | Header.ENCRYPTION_PADDING | Header.ENCRYPTION_KEY_SIZE | \
+                 Header.ENCRYPTION_UNKNOWN2 | Header.ENCRYPTION_KEY_ALGORITHM, _:
+                pass
 
-        elif tlv_tag in (HEADER_ENCRYPTION_UNKNOWN1, HEADER_ENCRYPTION_PADDING,
-                         HEADER_ENCRYPTION_KEY_SIZE, HEADER_ENCRYPTION_UNKNOWN2,
-                         HEADER_ENCRYPTION_KEY_ALGORITHM):
-            pass
+            case Header.ENCRYPTION_IV, encryption_iv:
+                print(f"Encryption IV:               {len(encryption_iv)} bytes")
 
-        elif tlv_tag == HEADER_ENCRYPTION_IV:
-            encryption_iv = tlv_data[tlv_index:tlv_index + tlv_length]
+            case Header.ENCRYPTION_KEY, encryption_key:
+                print(f"Encryption Key:              {len(encryption_key)} bytes")
 
-            print(f'Encryption IV:               {len(encryption_iv)} bytes')
+            case Header.ENCRYPTION_HASH_ALGORITHM, encryption_hash_algorithm:
+                encryption_hash_algorithm = struct.unpack("B", encryption_hash_algorithm)[0]
 
-        elif tlv_tag == HEADER_ENCRYPTION_KEY:
-            encryption_key = tlv_data[tlv_index:tlv_index + tlv_length]
+                print("Encryption Digest Algorithm: ", end = "")
 
-            print(f'Encryption Key:              {len(encryption_key)} bytes')
+                match encryption_hash_algorithm:
+                    case HashAlgorithm.SHA1:
+                        print("SHA1")
+                    case HashAlgorithm.SHA512:
+                        print("SHA512")
+                    case _:
+                        print(f"{encryption_hash_algorithm}")
 
-        elif tlv_tag == HEADER_ENCRYPTION_HASH_ALGORITHM:
-            encryption_hash_algorithm = tlv_data[tlv_index]
+            case Header.ENCRYPTION_HASH, encryption_hash:
+                encryption_hash = binascii.hexlify(encryption_hash).decode()
 
-            print('Encryption Digest Algorithm: ', end = '')
+                print(f"Encryption Digest:           {encryption_hash}")
 
-            if encryption_hash_algorithm == HASH_SHA1:
-                print('SHA1')
-            elif encryption_hash_algorithm == HASH_SHA512:
-                print('SHA512')
-            else:
-                print(f'{encryption_hash_algorithm}')
+            case _, _:
+                raise ProgramError(f"Unknown header tag: {tag}")
 
-        elif tlv_tag == HEADER_ENCRYPTION_HASH:
-            encryption_hash = tlv_data[tlv_index:tlv_index + tlv_length]
-            encryption_hash = binascii.hexlify(encryption_hash).decode('utf-8')
+        tag_index += tag_length
 
-            print(f'Encryption Digest:           {encryption_hash}')
+    print("")
 
-        else:
-            raise ProgramError(f'Unknown header tag: {tlv_tag}')
+    if not hash_algorithm:
+        raise ProgramError("Missing header hash algorithm")
 
-        tlv_index += tlv_length
+    if hash_algorithm not in (HashAlgorithm.SHA1, HashAlgorithm.SHA512):
+        raise ProgramError(f"Unsupported header hash algorithm: {hash_algorithm}")
 
-    print('')
+    if not signature_index:
+        raise ProgramError("Missing header signature")
 
-    if hash_algorithm is None:
-        raise ProgramError('Missing header hash algorithm')
-
-    if hash_algorithm not in (HASH_SHA1, HASH_SHA512):
-        raise ProgramError(f'Unsupported header hash algorithm: {hash_algorithm}')
-
-    if signature_index is None:
-        raise ProgramError('Missing header signature')
-
-    if tftp_certificate_file is None:
-        print('No certificate specified, unable to check signature')
+    if not tftp_certificate_file:
+        print("No certificate specified, unable to check signature")
         return
 
     try:
-        with open(tftp_certificate_file, 'rb') as file:
+        with open(tftp_certificate_file, "rb") as file:
             certificate = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         certificate = x509.load_pem_x509_certificate(certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {tftp_certificate_file}')
+        raise ProgramError(f"No certificate in file: {tftp_certificate_file}")
 
     public_key = certificate.public_key()
 
-    signature = tlv_data[signature_index + 3:signature_index + 3 + signature_length]
-    tlv_data = tlv_data[:signature_index] + tlv_data[signature_index + 3 + signature_length:]
+    signature = enc_data[signature_index + 3:signature_index + 3 + signature_length]
+    enc_data = enc_data[:signature_index] + enc_data[signature_index + 3 + signature_length:]
 
     try:
-        public_key.verify(signature, tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == HASH_SHA512 else hashes.SHA1())
+        public_key.verify(signature, enc_data, padding.PKCS1v15(),
+            hashes.SHA512() if hash_algorithm == HashAlgorithm.SHA512 else hashes.SHA1())
 
-        print('Valid signature')
+        print(f"Valid signature on {enc_file}")
     except InvalidSignature:
-        print('Invalid signature')
+        print(f"Invalid signature on {enc_file}")
 
 
-def remove_enc_file(enc_file, private_key_file):
+def encrypt_file(cnf_file, tftp_certificate_file, certificate_file, hash_algorithm):
     try:
-        with open(private_key_file, 'rb') as file:
-            device_private_key = file.read()
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    try:
-        device_private_key = serialization.load_pem_private_key(device_private_key, None)
-    except ValueError:
-        raise ProgramError(f'No private-key in file: {private_key_file}')
-
-    if not isinstance(device_private_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
-        raise ProgramError(f'No RSA or EC private-key in file: {private_key_file}')
-
-    try:
-        with open(enc_file, 'rb') as file:
-            tlv_data = file.read()
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    tlv_index = 0
-
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
-
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
-
-    tlv_index += tlv_length
-
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
-
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
-
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
-
-    encryption_iv = None
-    encryption_padding = 0
-    encryption_key = None
-    encryption_hash_algorithm = None
-    encryption_hash = None
-
-    while tlv_index < header_length:
-        tlv_tag = tlv_data[tlv_index]
-        tlv_index += 1
-
-        if tlv_tag == HEADER_PADDING:
-            continue
-
-        (tlv_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-        tlv_index += 2
-
-        if tlv_tag in (HEADER_SIGNER_INFO, HEADER_SIGNATURE_INFO, HEADER_SIGNATURE_ALGORITHM_INFO,
-                       HEADER_ENCRYPTION_INFO, HEADER_ENCRYPTION_IV_INFO, HEADER_ENCRYPTION_KEY_INFO):
-            continue
-
-        if tlv_tag in (HEADER_SIGNER_NAME, HEADER_SERIAL_NUMBER, HEADER_ISSUER_NAME, HEADER_HASH_ALGORITHM,
-                       HEADER_SIGNATURE_ALGORITHM, HEADER_SIGNATURE_MODULUS, HEADER_SIGNATURE, HEADER_FILENAME,
-                       HEADER_TIMESTAMP, HEADER_ENCRYPTION_UNKNOWN1, HEADER_ENCRYPTION_KEY_SIZE,
-                       HEADER_ENCRYPTION_UNKNOWN2, HEADER_ENCRYPTION_KEY_ALGORITHM):
-            pass
-
-        elif tlv_tag == HEADER_ENCRYPTION_IV:
-            encryption_iv = tlv_data[tlv_index:tlv_index + tlv_length]
-
-        elif tlv_tag == HEADER_ENCRYPTION_PADDING:
-            (encryption_padding,) = struct.unpack_from('> H', tlv_data, tlv_index)
-
-        elif tlv_tag == HEADER_ENCRYPTION_KEY:
-            encryption_key = tlv_data[tlv_index:tlv_index + tlv_length]
-
-        elif tlv_tag == HEADER_ENCRYPTION_HASH_ALGORITHM:
-            encryption_hash_algorithm = tlv_data[tlv_index]
-
-        elif tlv_tag == HEADER_ENCRYPTION_HASH:
-            encryption_hash = tlv_data[tlv_index:tlv_index + tlv_length]
-            encryption_hash = binascii.hexlify(encryption_hash).decode('utf-8')
-
-        else:
-            raise ProgramError(f'Unknown header tag: {tlv_tag}')
-
-        tlv_index += tlv_length
-
-    if encryption_iv is None:
-        raise ProgramError('Missing header encryption IV')
-
-    if encryption_key is None:
-        raise ProgramError('Missing header encryption key')
-
-    if encryption_hash_algorithm is None:
-        raise ProgramError(f'Missing header encryption hash algorithm: {encryption_hash_algorithm}')
-
-    if encryption_hash_algorithm not in (HASH_SHA1, HASH_SHA512):
-        raise ProgramError(f'Unsupported header encryption hash algorithm: {encryption_hash_algorithm}')
-
-    if encryption_hash is None:
-        raise ProgramError('Missing header encryption hash')
-
-    xml = tlv_data[header_length:]
-
-    try:
-        encryption_key = device_private_key.decrypt(encryption_key, padding.PKCS1v15())
-    except ValueError:
-        raise ProgramError('Unable to decrypt encryption key')
-
-    cipher = ciphers.Cipher(algorithms.AES(encryption_key), modes.CBC(encryption_iv))
-    decryptor = cipher.decryptor()
-
-    xml = decryptor.update(xml) + decryptor.finalize()
-    xml = xml[:-encryption_padding]
-
-    hash = hashes.Hash(hashes.SHA512() if encryption_hash_algorithm == HASH_SHA512 else hashes.SHA1())
-    hash.update(xml)
-
-    xml_hash = hash.finalize()
-    xml_hash = binascii.hexlify(xml_hash).decode('utf-8')
-
-    if xml_hash != encryption_hash:
-        raise ProgramError(f'Mismatched encryption digest: {xml_hash}')
-
-    # Remove .enc.sgn
-    sgn_file = enc_file[:-8] + '.sgn'
-    cnf_file = enc_file[:-8]
-
-    try:
-        with open(cnf_file, 'wb') as file:
-            file.write(xml)
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    if os.path.exists(sgn_file):
-        os.unlink(sgn_file)
-
-    os.unlink(enc_file)
-
-    print(f'Wrote {cnf_file}, deleted {sgn_file} and {enc_file}')
-
-
-def build_enc_file(cnf_file, tftp_certificate_file, certificate_file, hash_algorithm):
-    try:
-        with open(tftp_certificate_file, 'rb') as file:
+        with open(tftp_certificate_file, "rb") as file:
             certificate = private_key = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         certificate = x509.load_pem_x509_certificate(certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {tftp_certificate_file}')
+        raise ProgramError(f"No certificate in file: {tftp_certificate_file}")
 
     public_key = certificate.public_key()
 
     if not isinstance(public_key, rsa.RSAPublicKey):
-        raise ProgramError(f'No RSA public-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No RSA public-key in file: {tftp_certificate_file}")
 
     try:
         private_key = serialization.load_pem_private_key(private_key, None)
     except ValueError:
-        raise ProgramError(f'No private-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No private-key in file: {tftp_certificate_file}")
 
     if not isinstance(private_key, rsa.RSAPrivateKey):
-        raise ProgramError(f'No RSA private-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No RSA private-key in file: {tftp_certificate_file}")
 
     signature_length = private_key.key_size // 8
 
     try:
-        with open(certificate_file, 'rb') as file:
+        with open(certificate_file, "rb") as file:
             device_certificate = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         device_certificate = x509.load_pem_x509_certificate(device_certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {certificate_file}')
+        raise ProgramError(f"No certificate in file: {certificate_file}")
 
     device_public_key = device_certificate.public_key()
 
-    if not isinstance(device_public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey)):
-        raise ProgramError(f'No RSA or EC public-key in file: {certificate_file}')
+    if not isinstance(device_public_key, rsa.RSAPublicKey):
+        raise ProgramError(f"No RSA public-key in file: {certificate_file}")
 
     certificate_hash = device_certificate.fingerprint(hashes.MD5())
-    certificate_hash = binascii.hexlify(certificate_hash).decode('utf-8')
+    certificate_hash = binascii.hexlify(certificate_hash).decode()
 
-    sgn_file = cnf_file + '.sgn'
-    enc_file = cnf_file + '.enc.sgn'
+    sgn_file = cnf_file + ".sgn"
+    enc_file = cnf_file + ".enc.sgn"
 
     try:
-        with open(cnf_file, 'rb') as file:
+        with open(cnf_file, "rb") as file:
             xml = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
-        document = etree.fromstring(xml, etree.XMLParser(remove_blank_text = True))
-    except etree.XMLSyntaxError as error:
+        document = ElementParser.fromstring(xml, ElementParser.XMLParser(remove_blank_text = True))
+    except ElementParser.XMLSyntaxError as error:
         raise ProgramError(error)
 
-    if document.tag != 'device':
-        raise ProgramError(f'Tag is not <device>: {document.tag}')
+    if document.tag != "device":
+        raise ProgramError(f"Tag is not <device>: {document.tag}")
 
-    tlv_data = bytearray()
-    tlv_data += struct.pack('> B H B B', HEADER_VERSION, 2, 2, 0)
+    enc_data = bytearray(struct.pack("> B H B B", Header.VERSION, 2, Version.ENC_MAJOR, Version.ENC_MINOR))
 
-    header_length_index = len(tlv_data)
-    tlv_data += struct.pack('> B H H', HEADER_LENGTH, 2, 0)
+    header_length_index = len(enc_data)
+    enc_data += struct.pack("> B H H", Header.LENGTH, 2, 0)
 
-    signer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject]).encode('utf-8') + b'\x00'
-    issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode('utf-8') + b'\x00'
+    signer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject]).encode() + b"\x00"
+    issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode() + b"\x00"
 
     serial_number = certificate.serial_number
-    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
+    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
 
-    signer_info = (struct.pack('> B H', HEADER_SIGNER_NAME, len(signer_name)) + signer_name +
-                   struct.pack('> B H', HEADER_SERIAL_NUMBER, len(serial_number)) + serial_number +
-                   struct.pack('> B H', HEADER_ISSUER_NAME, len(issuer_name)) + issuer_name)
+    signer_info = (struct.pack("> B H", Header.SIGNER_NAME, len(signer_name)) + signer_name +
+                   struct.pack("> B H", Header.SERIAL_NUMBER, len(serial_number)) + serial_number +
+                   struct.pack("> B H", Header.ISSUER_NAME, len(issuer_name)) + issuer_name)
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNER_INFO, len(signer_info)) + signer_info
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_INFO, 15)
-    tlv_data += struct.pack('> B H B', HEADER_HASH_ALGORITHM, 1, HASH_SHA512 if hash_algorithm == 'sha512' else HASH_SHA1)
+    enc_data += struct.pack("> B H", Header.SIGNER_INFO, len(signer_info)) + signer_info
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_ALGORITHM_INFO, 8)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_ALGORITHM, 1, 0)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_MODULUS, 1, [64, 128, 256, 512].index(signature_length))
+    signature_algorithm_info = (struct.pack("> B H B", Header.SIGNATURE_ALGORITHM, 1, 0) +
+                                struct.pack("> B H B", Header.SIGNATURE_MODULUS, 1,
+                                            [64, 128, 256, 512].index(signature_length)))
+
+    signature_info = (struct.pack("> B H B", Header.HASH_ALGORITHM, 1,
+                                  HashAlgorithm.SHA512 if hash_algorithm == "sha512" else HashAlgorithm.SHA1) +
+                      struct.pack("> B H", Header.SIGNATURE_ALGORITHM_INFO,
+                                  len(signature_algorithm_info)) + signature_algorithm_info)
+
+    enc_data += struct.pack("> B H", Header.SIGNATURE_INFO, len(signature_info)) + signature_info
 
     # Index where the signature will be inserted
-    signature_index = len(tlv_data)
+    signature_index = len(enc_data)
+    filename = os.path.basename(enc_file).encode() + b"\x00"
 
-    filename = os.path.basename(enc_file).encode('utf-8') + b'\x00'
+    enc_data += struct.pack("> B H", Header.FILENAME, len(filename)) + filename
+    enc_data += struct.pack("> B H I", Header.TIMESTAMP, 4, int(time.time()))
 
-    tlv_data += struct.pack('> B H', HEADER_FILENAME, len(filename)) + filename
-    tlv_data += struct.pack('> B H I', HEADER_TIMESTAMP, 4, int(time.time()))
-
-    hash = hashes.Hash(hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    hash = hashes.Hash(hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
     hash.update(xml)
 
     encryption_hash = hash.finalize()
@@ -494,7 +358,7 @@ def build_enc_file(cnf_file, tftp_certificate_file, certificate_file, hash_algor
 
     # Pad to encryption key length
     encryption_padding = len(encryption_key) - (len(xml) % len(encryption_key))
-    xml += encryption_padding * b'\r'
+    xml += encryption_padding * b"\r"
 
     cipher = ciphers.Cipher(algorithms.AES(encryption_key), modes.CBC(encryption_iv))
     encryptor = cipher.encryptor()
@@ -502,222 +366,359 @@ def build_enc_file(cnf_file, tftp_certificate_file, certificate_file, hash_algor
     xml = encryptor.update(xml) + encryptor.finalize()
     encryption_key = device_public_key.encrypt(encryption_key, padding.PKCS1v15())
 
-    encryption_iv_info = (struct.pack('> B H B', HEADER_ENCRYPTION_UNKNOWN1, 1, 0) +
-                          struct.pack('> B H', HEADER_ENCRYPTION_IV, len(encryption_iv)) + encryption_iv +
-                          struct.pack('> B H H', HEADER_ENCRYPTION_PADDING, 2, encryption_padding))
+    encryption_iv_info = (struct.pack("> B H B", Header.ENCRYPTION_UNKNOWN1, 1, 0) +
+                          struct.pack("> B H", Header.ENCRYPTION_IV, len(encryption_iv)) + encryption_iv +
+                          struct.pack("> B H H", Header.ENCRYPTION_PADDING, 2, encryption_padding))
 
-    encryption_key_info = (struct.pack('> B H B', HEADER_ENCRYPTION_UNKNOWN2, 1, 0) +
-                           struct.pack('> B H H', HEADER_ENCRYPTION_KEY_SIZE, 2, len(encryption_key) * 8) +
-                           struct.pack('> B H B', HEADER_ENCRYPTION_KEY_ALGORITHM, 1, 1) + # AES?
-                           struct.pack('> B H', HEADER_ENCRYPTION_KEY, len(encryption_key)) + encryption_key)
+    encryption_key_info = (struct.pack("> B H B", Header.ENCRYPTION_UNKNOWN2, 1, 0) +
+                           struct.pack("> B H H", Header.ENCRYPTION_KEY_SIZE, 2, len(encryption_key) * 8) +
+                           struct.pack("> B H B", Header.ENCRYPTION_KEY_ALGORITHM, 1, 1) + # AES?
+                           struct.pack("> B H", Header.ENCRYPTION_KEY, len(encryption_key)) + encryption_key)
 
-    encryption_info = (struct.pack('> B H', HEADER_ENCRYPTION_IV_INFO, len(encryption_iv_info)) + encryption_iv_info +
-                       struct.pack('> B H', HEADER_ENCRYPTION_KEY_INFO, len(encryption_key_info)) + encryption_key_info)
+    encryption_info = (struct.pack("> B H", Header.ENCRYPTION_IV_INFO, len(encryption_iv_info)) + encryption_iv_info +
+                       struct.pack("> B H", Header.ENCRYPTION_KEY_INFO, len(encryption_key_info)) + encryption_key_info)
 
-    tlv_data += struct.pack('> B H', HEADER_ENCRYPTION_INFO, len(encryption_info)) + encryption_info
-    tlv_data += struct.pack('> B H B', HEADER_ENCRYPTION_HASH_ALGORITHM, 1, HASH_SHA512 if hash_algorithm == 'sha512' else HASH_SHA1)
-    tlv_data += struct.pack('> B H', HEADER_ENCRYPTION_HASH, len(encryption_hash)) + encryption_hash
+    enc_data += struct.pack("> B H", Header.ENCRYPTION_INFO, len(encryption_info)) + encryption_info
+    enc_data += struct.pack("> B H B", Header.ENCRYPTION_HASH_ALGORITHM, 1,
+                            HashAlgorithm.SHA512 if hash_algorithm == "sha512" else HashAlgorithm.SHA1)
+    enc_data += struct.pack("> B H", Header.ENCRYPTION_HASH, len(encryption_hash)) + encryption_hash
 
     # Pad to 4 byte boundary
-    while (len(tlv_data) + 3 + signature_length) % 4:
-        tlv_data.append(HEADER_PADDING)
+    while (len(enc_data) + 3 + signature_length) % 4:
+        enc_data.append(Header.PADDING)
 
-    header_length = len(tlv_data) + 3 + signature_length
-    struct.pack_into('> H', tlv_data, header_length_index + 3, header_length)
+    header_length = len(enc_data) + 3 + signature_length
+    struct.pack_into("> H", enc_data, header_length_index + 3, header_length)
 
-    tlv_data += xml
+    enc_data += xml
 
-    tlv_data = bytes(tlv_data)
-    signature = private_key.sign(tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    signature = private_key.sign(bytes(enc_data), padding.PKCS1v15(),
+        hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
 
     try:
-        with open(enc_file, 'wb') as file:
-            file.write(tlv_data[:signature_index])
-            file.write(struct.pack('> B H', HEADER_SIGNATURE, len(signature)) + signature)
-            file.write(tlv_data[signature_index:])
+        with open(enc_file, "wb") as file:
+            file.write(enc_data[:signature_index])
+            file.write(struct.pack("> B H", Header.SIGNATURE, len(signature)) + signature)
+            file.write(enc_data[signature_index:])
 
     except (PermissionError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     elements = []
 
-    element = etree.Element('fullConfig')
-    element.text = 'false'
-    elements.append(element)
-
     for element in document:
-        if element.tag in ('ipAddressMode', 'loadInformation', 'capfAuthMode', 'capfList'):
+        if element.tag in ("ipAddressMode", "loadInformation", "capfAuthMode", "capfList"):
             elements.append(element)
 
-    element = etree.Element('certHash')
-    element.text = certificate_hash
-    elements.append(element)
-
-    element = etree.Element('encrConfig')
-    element.text = 'true'
-    elements.append(element)
+    elements.extend([
+        ElementBuilder("fullConfig", "false"),
+        ElementBuilder("encrConfig", "true"),
+        ElementBuilder("certHash", certificate_hash)
+    ])
 
     document.clear()
     document.extend(elements)
 
-    xml = etree.tostring(document, xml_declaration = True, encoding = 'UTF-8', pretty_print = True)
+    xml = ElementParser.tostring(document, xml_declaration = True, encoding = "UTF-8", pretty_print = True)
+    sgn_data = bytearray(struct.pack("> B H B B", Header.VERSION, 2, Version.SGN_MAJOR, Version.SGN_MINOR))
 
-    tlv_data = bytearray()
-    tlv_data += struct.pack('> B H B B', HEADER_VERSION, 2, 1, 0)
+    header_length_index = len(sgn_data)
+    sgn_data += struct.pack("> B H H", Header.LENGTH, 2, 0)
 
-    header_length_index = len(tlv_data)
-    tlv_data += struct.pack('> B H H', HEADER_LENGTH, 2, 0)
-
-    signer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject]).encode('utf-8') + b'\x00'
-    issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode('utf-8') + b'\x00'
+    signer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject]).encode() + b"\x00"
+    issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode() + b"\x00"
 
     serial_number = certificate.serial_number
-    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
+    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
 
-    signer_info = (struct.pack('> B H', HEADER_SIGNER_NAME, len(signer_name)) + signer_name +
-                   struct.pack('> B H', HEADER_SERIAL_NUMBER, len(serial_number)) + serial_number +
-                   struct.pack('> B H', HEADER_ISSUER_NAME, len(issuer_name)) + issuer_name)
+    signer_info = (struct.pack("> B H", Header.SIGNER_NAME, len(signer_name)) + signer_name +
+                   struct.pack("> B H", Header.SERIAL_NUMBER, len(serial_number)) + serial_number +
+                   struct.pack("> B H", Header.ISSUER_NAME, len(issuer_name)) + issuer_name)
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNER_INFO, len(signer_info)) + signer_info
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_INFO, 15)
-    tlv_data += struct.pack('> B H B', HEADER_HASH_ALGORITHM, 1, HASH_SHA512 if hash_algorithm == 'sha512' else HASH_SHA1)
+    sgn_data += struct.pack("> B H", Header.SIGNER_INFO, len(signer_info)) + signer_info
+    sgn_data += struct.pack("> B H", Header.SIGNATURE_INFO, 15)
+    sgn_data += struct.pack("> B H B", Header.HASH_ALGORITHM, 1,
+                            HashAlgorithm.SHA512 if hash_algorithm == "sha512" else HashAlgorithm.SHA1)
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_ALGORITHM_INFO, 8)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_ALGORITHM, 1, 0)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_MODULUS, 1, [64, 128, 256, 512].index(signature_length))
+    sgn_data += struct.pack("> B H", Header.SIGNATURE_ALGORITHM_INFO, 8)
+    sgn_data += struct.pack("> B H B", Header.SIGNATURE_ALGORITHM, 1, 0)
+    sgn_data += struct.pack("> B H B", Header.SIGNATURE_MODULUS, 1, [64, 128, 256, 512].index(signature_length))
 
     # Index where the signature will be inserted
-    signature_index = len(tlv_data)
+    signature_index = len(sgn_data)
+    filename = os.path.basename(sgn_file).encode() + b"\x00"
 
-    filename = os.path.basename(sgn_file).encode('utf-8') + b'\x00'
-
-    tlv_data += struct.pack('> B H', HEADER_FILENAME, len(filename)) + filename
-    tlv_data += struct.pack('> B H I', HEADER_TIMESTAMP, 4, int(time.time()))
+    sgn_data += struct.pack("> B H", Header.FILENAME, len(filename)) + filename
+    sgn_data += struct.pack("> B H I", Header.TIMESTAMP, 4, int(time.time()))
 
     # Pad to 4 byte boundary
-    while (len(tlv_data) + 3 + signature_length) % 4:
-        tlv_data.append(HEADER_PADDING)
+    while (len(sgn_data) + 3 + signature_length) % 4:
+        sgn_data.append(Header.PADDING)
 
-    header_length = len(tlv_data) + 3 + signature_length
-    struct.pack_into('> H', tlv_data, header_length_index + 3, header_length)
+    header_length = len(sgn_data) + 3 + signature_length
+    struct.pack_into("> H", sgn_data, header_length_index + 3, header_length)
 
-    tlv_data += xml
+    sgn_data += xml
 
-    tlv_data = bytes(tlv_data)
-    signature = private_key.sign(tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    signature = private_key.sign(bytes(sgn_data), padding.PKCS1v15(),
+        hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
 
     try:
-        with open(sgn_file, 'wb') as file:
-            file.write(tlv_data[:signature_index])
-            file.write(struct.pack('> B H', HEADER_SIGNATURE, len(signature)) + signature)
-            file.write(tlv_data[signature_index:])
+        with open(sgn_file, "wb") as file:
+            file.write(sgn_data[:signature_index])
+            file.write(struct.pack("> B H", Header.SIGNATURE, len(signature)) + signature)
+            file.write(sgn_data[signature_index:])
 
     except (PermissionError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     os.unlink(cnf_file)
 
-    print(f'Built {enc_file} and {sgn_file}, deleted {cnf_file}')
+    print(f"Encrypted {cnf_file} as {enc_file}")
+
+
+def decrypt_file(enc_file, private_key_file):
+    try:
+        with open(private_key_file, "rb") as file:
+            device_private_key = file.read()
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    try:
+        device_private_key = serialization.load_pem_private_key(device_private_key, None)
+    except ValueError:
+        raise ProgramError(f"No private-key in file: {private_key_file}")
+
+    if not isinstance(device_private_key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+        raise ProgramError(f"No RSA or EC private-key in file: {private_key_file}")
+
+    try:
+        with open(enc_file, "rb") as file:
+            enc_data = file.read()
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    tag_index = 0
+
+    tag, tag_length = struct.unpack_from("> B H", enc_data, tag_index)
+    tag_index += 3
+
+    if tag != Header.VERSION:
+        raise ProgramError(f"Tag is not header version: {tag}")
+
+    tag_index += tag_length
+
+    tag, tag_length = struct.unpack_from("> B H", enc_data, tag_index)
+    tag_index += 3
+
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Tag is not header length: {tag}")
+
+    header_length = struct.unpack_from("> H", enc_data, tag_index)[0]
+    tag_index += tag_length
+
+    encryption_iv = None
+    encryption_padding = 0
+    encryption_key = None
+    encryption_hash_algorithm = None
+    encryption_hash = None
+
+    while tag_index < header_length:
+        tag = enc_data[tag_index]
+        tag_index += 1
+
+        if tag == Header.PADDING:
+            continue
+
+        tag_length = struct.unpack_from("> H", enc_data, tag_index)[0]
+        tag_index += 2
+
+        if tag in (Header.SIGNER_INFO, Header.SIGNATURE_INFO, Header.SIGNATURE_ALGORITHM_INFO,
+                   Header.ENCRYPTION_INFO, Header.ENCRYPTION_IV_INFO, Header.ENCRYPTION_KEY_INFO):
+            continue
+
+        match tag, enc_data[tag_index:tag_index + tag_length]:
+            case Header.SIGNER_NAME | Header.SERIAL_NUMBER | Header.ISSUER_NAME | Header.HASH_ALGORITHM | \
+                 Header.SIGNATURE_ALGORITHM | Header.SIGNATURE_MODULUS | Header.SIGNATURE | Header.FILENAME | \
+                 Header.TIMESTAMP | Header.ENCRYPTION_UNKNOWN1 | Header.ENCRYPTION_KEY_SIZE | \
+                 Header.ENCRYPTION_UNKNOWN2 | Header.ENCRYPTION_KEY_ALGORITHM, _:
+                pass
+
+            case Header.ENCRYPTION_IV, encryption_iv:
+                pass
+            case Header.ENCRYPTION_KEY, encryption_key:
+                pass
+
+            case Header.ENCRYPTION_HASH_ALGORITHM, encryption_hash_algorithm:
+                encryption_hash_algorithm = struct.unpack("B", encryption_hash_algorithm)[0]
+
+            case Header.ENCRYPTION_HASH, encryption_hash:
+                encryption_hash = binascii.hexlify(encryption_hash).decode()
+
+            case Header.ENCRYPTION_PADDING, encryption_padding:
+                encryption_padding = struct.unpack("> H", encryption_padding)[0]
+
+            case _, _:
+                raise ProgramError(f"Unknown header tag: {tag}")
+
+        tag_index += tag_length
+
+    if not encryption_iv:
+        raise ProgramError("Missing header encryption IV")
+
+    if not encryption_key:
+        raise ProgramError("Missing header encryption key")
+
+    if not encryption_hash_algorithm:
+        raise ProgramError("Missing header encryption hash algorithm")
+
+    if encryption_hash_algorithm not in (HashAlgorithm.SHA1, HashAlgorithm.SHA512):
+        raise ProgramError(f"Unsupported header encryption hash algorithm: {encryption_hash_algorithm}")
+
+    if not encryption_hash:
+        raise ProgramError("Missing header encryption hash")
+
+    xml = enc_data[header_length:]
+
+    try:
+        encryption_key = device_private_key.decrypt(encryption_key, padding.PKCS1v15())
+    except ValueError:
+        raise ProgramError("Unable to decrypt encryption key")
+
+    cipher = ciphers.Cipher(algorithms.AES(encryption_key), modes.CBC(encryption_iv))
+    decryptor = cipher.decryptor()
+
+    xml = decryptor.update(xml) + decryptor.finalize()
+    xml = xml[:-encryption_padding]
+
+    hash = hashes.Hash(hashes.SHA512() if encryption_hash_algorithm == HashAlgorithm.SHA512 else hashes.SHA1())
+    hash.update(xml)
+
+    xml_hash = hash.finalize()
+    xml_hash = binascii.hexlify(xml_hash).decode()
+
+    if xml_hash != encryption_hash:
+        raise ProgramError(f"Mismatched encryption digest: {xml_hash}")
+
+    # Remove .enc.sgn
+    sgn_file = enc_file[:-8] + ".sgn"
+    cnf_file = enc_file[:-8]
+
+    try:
+        with open(cnf_file, "wb") as file:
+            file.write(xml)
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    if os.path.exists(sgn_file):
+        os.unlink(sgn_file)
+
+    os.unlink(enc_file)
+
+    print(f"Decrypted {enc_file} into {cnf_file}")
 
 
 def main():
     try:
-        short_options = 'pbrd:t:c:k:H'
-        long_options = ['parse', 'build', 'remove', 'digest=', 'tftp=', 'certificate=', 'key=', 'help']
+        try:
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "digest=",
+                "tftp=",
+                "certificate=",
+                "key=",
+                "help"
+            ])
+        except getopt.GetoptError as error:
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'enccnf --help' for more information")
 
-        mode = None
-        enc_file = cnf_file = None
+        hash_algorithm = "sha1"
         tftp_certificate_file = None
         certificate_file = None
         private_key_file = None
-        hash_algorithm = 'sha1'
         help = False
 
-        try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
-        except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:] +
-                               '. Try \'' + os.path.basename(sys.argv[0]) + ' --help\' for more information')
-
         for option, argument in options:
-            if option in ('-p', '--parse'):
-                mode = 'parse'
+            match option, argument:
+                case "--digest", hash_algorithm:
+                    if hash_algorithm not in ("sha1", "sha512"):
+                        raise ProgramError(f"Invalid digest: {hash_algorithm}")
 
-            elif option in ('-b', '--build'):
-                mode = 'build'
-
-            elif option in ('-r', '--remove'):
-                mode = 'remove'
-
-            elif option in ('-d', '--digest'):
-                hash_algorithm = argument
-
-                if hash_algorithm not in ('sha1', 'sha512'):
-                    raise ProgramError(f'Invalid digest: {hash_algorithm}')
-
-            elif option in ('-t', '--tftp'):
-                tftp_certificate_file = argument
-
-            elif option in ('-c', '--certificate'):
-                certificate_file = argument
-
-            elif option in ('-k', '--key'):
-                private_key_file = argument
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--tftp", tftp_certificate_file:
+                    pass
+                case "--certificate", certificate_file:
+                    pass
+                case "--key", private_key_file:
+                    pass
+                case "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] {ENC-SGN-FILE | CNF-XML-FILE}\n'
-                  'Parse, build (encrypt) or remove (decrypt) .cnf.xml or .enc.sgn files.\n'
-                  '\n'
-                  '  -p, --parse                    parse the specified .enc.sgn file\n'
-                  '  -b, --build                    build new .enc.sgn file using options below\n'
-                  '  -r, --remove                   remove (unsign) a .enc.sgn file\n'
-                  '  -d, --digest ALGORITHM         digest algorithm for signature: sha1 or sha512 (default sha1)\n'
-                  '  -t, --tftp TFTP-CERT-FILE      signing/verifying certificate with tftp role\n'
-                  '  -c, --certificate CERT-FILE    certificate to encrypt file\n'
-                  '  -k, --key KEY-FILE             private-key to decrypt file\n'
-                  '  -H, --help                     print this help and exit\n')
+            print("Usage: enccnf COMMAND [OPTIONS]\n"
+                  "Parse, encrypt or decrypt .enc.sgn files.\n"
+                  "\n"
+                  "Available COMMANDS:\n"
+                  "\n"
+                  "  encrypt CNF-XML-FILE       Encrypt an .cnf.xml to a enc.sgn file using options below\n"
+                  "  decrypt ENC-SGN-FILE       Decrypt .enc.sgn file\n"
+                  "  parse ENC-SGN-FILE         Parse the specified .enc.sgn file\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --digest ALGORITHM         Digest algorithm for signature: sha1 or sha512 (default sha1)\n"
+                  "  --tftp TFTP-CERT-FILE      Signing/verifying certificate with tftp role\n"
+                  "  --certificate CERT-FILE    Certificate to encrypt file\n"
+                  "  --key KEY-FILE             Private-key to decrypt file\n"
+                  "  --help                     Print this help and exit")
 
             return
 
-        if mode is None:
-            raise ProgramError('No mode specified (either parse, build or remove). Try --help')
+        if not len(arguments):
+            raise ProgramError("No command specified. Try 'enccnf --help' for more information")
 
-        if len(arguments):
-            enc_file = cnf_file = arguments[0]
+        command = arguments.pop(0)
 
-        if mode in ('parse', 'remove'):
-            if enc_file is None:
-                raise ProgramError('No .enc.sgn file specified')
+        if command not in ("encrypt", "decrypt", "parse"):
+            raise ProgramError(f"Invalid command: {command}")
 
-            if not enc_file.endswith('.enc.sgn'):
-                raise ProgramError(f'File name does not end with .enc.sgn: {enc_file}')
+        match command:
+            case "encrypt":
+                if not len(arguments):
+                    raise ProgramError("No .cnf.xml file specified")
 
-            if mode == 'parse':
-                parse_enc_file(enc_file, tftp_certificate_file)
+                cnf_file = arguments.pop(0)
 
-            elif mode == 'remove':
-                if private_key_file is None:
-                    raise ProgramError('No private-key file specified')
+                if not cnf_file.endswith(".cnf.xml"):
+                    raise ProgramError(f"File name does not end with .cnf.xml: {cnf_file}")
 
-                remove_enc_file(enc_file, private_key_file)
+                if not tftp_certificate_file:
+                    raise ProgramError("No TFTP certificate file specified")
 
-        elif mode == 'build':
-            if cnf_file is None:
-                raise ProgramError('No file specified')
+                if not certificate_file:
+                    raise ProgramError("No certificate file specified")
 
-            if not cnf_file.endswith('.cnf.xml'):
-                raise ProgramError(f'File name does not end with .cnf.xml: {cnf_file}')
+                encrypt_file(cnf_file, tftp_certificate_file, certificate_file, hash_algorithm)
 
-            if tftp_certificate_file is None:
-                raise ProgramError('No TFTP certificate file specified')
+            case "decrypt" | "parse":
+                if not len(arguments):
+                    raise ProgramError("No .enc.sgn file specified")
 
-            if certificate_file is None:
-                raise ProgramError('No certificate file specified')
+                enc_file = arguments.pop(0)
 
-            build_enc_file(cnf_file, tftp_certificate_file, certificate_file, hash_algorithm)
+                if not enc_file.endswith(".enc.sgn"):
+                    raise ProgramError(f"File name does not end with .enc.sgn: {enc_file}")
+
+                match command:
+                    case "decrypt":
+                        if not private_key_file:
+                            raise ProgramError("No private-key file specified")
+
+                        decrypt_file(enc_file, private_key_file)
+
+                    case "parse":
+                        parse_file(enc_file, tftp_certificate_file)
 
     except ProgramError as error:
         print(str(error), file = sys.stderr)
@@ -730,5 +731,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

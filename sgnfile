@@ -12,6 +12,7 @@ import binascii
 from datetime import datetime
 import time
 import getopt
+import enum
 import traceback
 
 from cryptography import x509
@@ -20,398 +21,410 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 
-HEADER_VERSION = 1
-HEADER_LENGTH = 2
-HEADER_SIGNER_INFO = 3
-HEADER_SIGNER_NAME = 4
-HEADER_SERIAL_NUMBER = 5
-HEADER_ISSUER_NAME = 6
-HEADER_SIGNATURE_INFO = 7
-HEADER_HASH_ALGORITHM = 8
-HEADER_SIGNATURE_ALGORITHM_INFO = 9
-HEADER_SIGNATURE_ALGORITHM = 10
-HEADER_SIGNATURE_MODULUS = 11
-HEADER_SIGNATURE = 12
-HEADER_PADDING = 13
-HEADER_FILENAME = 14
-HEADER_TIMESTAMP = 15
-
-HASH_SHA1 = 1
-HASH_SHA256 = 2
-HASH_SHA512 = 3
-
-
 class ProgramError(Exception):
     pass
 
 
-def parse_sgn_file(sgn_file, tftp_certificate_file):
+class Header(enum.IntEnum):
+    VERSION = 1
+    LENGTH = 2
+    SIGNER_INFO = 3
+    SIGNER_NAME = 4
+    SERIAL_NUMBER = 5
+    ISSUER_NAME = 6
+    SIGNATURE_INFO = 7
+    HASH_ALGORITHM = 8
+    SIGNATURE_ALGORITHM_INFO = 9
+    SIGNATURE_ALGORITHM = 10
+    SIGNATURE_MODULUS = 11
+    SIGNATURE = 12
+    PADDING = 13
+    FILENAME = 14
+    TIMESTAMP = 15
+
+
+class Version(enum.IntEnum):
+    SGN_MAJOR = 1
+    SGN_MINOR = 1
+
+
+class HashAlgorithm(enum.IntEnum):
+    SHA1 = 1
+    SHA256 = 2
+    SHA512 = 3
+
+
+def parse_file(sgn_file, tftp_certificate_file):
     try:
-        with open(sgn_file, 'rb') as file:
-            tlv_data = file.read()
+        with open(sgn_file, "rb") as file:
+            sgn_data = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    tlv_index = 0
+    tag_index = 0
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
+    if tag != Header.VERSION:
+        raise ProgramError(f"Tag is not header version: {tag}")
 
-    (major, minor) = struct.unpack_from('B B', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_version = ".".join(map(str, struct.unpack_from("B B", sgn_data, tag_index)))
+    tag_index += tag_length
 
-    version = f'{major}.{minor}'
-    print(f'Version:          {version}')
+    print(f"Version:          {header_version}")
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Tag is not header length: {tag}")
 
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_length = struct.unpack_from("> H", sgn_data, tag_index)[0]
+    tag_index += tag_length
 
-    print(f'Header Length:    {header_length} bytes')
+    print(f"Header Length:    {header_length} bytes")
 
     hash_algorithm = None
     signature_index = None
     signature_length = None
 
-    while tlv_index < header_length:
-        tlv_tag = tlv_data[tlv_index]
-        tlv_index += 1
+    while tag_index < header_length:
+        tag = sgn_data[tag_index]
+        tag_index += 1
 
-        if tlv_tag == HEADER_PADDING:
+        if tag == Header.PADDING:
             continue
 
-        (tlv_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-        tlv_index += 2
+        tag_length = struct.unpack_from("> H", sgn_data, tag_index)[0]
+        tag_index += 2
 
-        if tlv_tag in (HEADER_SIGNER_INFO, HEADER_SIGNATURE_INFO, HEADER_SIGNATURE_ALGORITHM_INFO):
+        if not tag_length:
+            raise ProgramError("Invalid header tag length")
+
+        if tag in (Header.SIGNER_INFO, Header.SIGNATURE_INFO, Header.SIGNATURE_ALGORITHM_INFO):
             continue
 
-        if tlv_tag == HEADER_SIGNER_NAME:
-            signer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            signer_name = signer_name[:-1].decode('utf-8')
+        match tag, sgn_data[tag_index:tag_index + tag_length]:
+            case Header.SIGNER_NAME, signer_name:
+                signer_name = signer_name[:-1].decode()
 
-            print(f'Signer Name:      {signer_name}')
+                print(f"Signer Name:      {signer_name}")
 
-        elif tlv_tag == HEADER_SERIAL_NUMBER:
-            serial_number = binascii.hexlify(tlv_data[tlv_index:tlv_index + tlv_length])
-            serial_number = serial_number.decode('utf-8')
+            case Header.SERIAL_NUMBER, serial_number:
+                serial_number = binascii.hexlify(serial_number).decode()
 
-            print(f'Serial Number:    {serial_number}')
+                print(f"Serial Number:    {serial_number}")
 
-        elif tlv_tag == HEADER_ISSUER_NAME:
-            issuer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            issuer_name = issuer_name[:-1].decode('utf-8')
+            case Header.ISSUER_NAME, issuer_name:
+                issuer_name = issuer_name[:-1].decode()
 
-            print(f'Issuer Name:      {issuer_name}')
+                print(f"Issuer Name:      {issuer_name}")
 
-        elif tlv_tag == HEADER_HASH_ALGORITHM:
-            hash_algorithm = tlv_data[tlv_index]
+            case Header.HASH_ALGORITHM, hash_algorithm:
+                hash_algorithm = struct.unpack("B", hash_algorithm)[0]
 
-            print('Digest Algorithm: ', end = '')
+                print("Digest Algorithm: ", end = "")
 
-            if hash_algorithm == HASH_SHA1:
-                print('SHA1')
-            elif hash_algorithm == HASH_SHA512:
-                print('SHA512')
-            else:
-                print(f'{hash_algorithm}')
+                match hash_algorithm:
+                    case HashAlgorithm.SHA1:
+                        print("SHA1")
+                    case HashAlgorithm.SHA512:
+                        print("SHA512")
+                    case _:
+                        print(f"{hash_algorithm}")
 
-        elif tlv_tag in (HEADER_SIGNATURE_ALGORITHM, HEADER_SIGNATURE_MODULUS):
-            pass
+            case Header.SIGNATURE, signature:
+                print(f"Signature:        {len(signature)} bytes")
 
-        elif tlv_tag == HEADER_SIGNATURE:
-            signature = tlv_data[tlv_index:tlv_index + tlv_length]
+                signature_index = tag_index - 3
+                signature_length = tag_length
 
-            print(f'Signature:        {len(signature)} bytes')
+            case Header.FILENAME, filename:
+                filename = filename[:-1].decode()
 
-            signature_index = tlv_index - 3
-            signature_length = tlv_length
+                print(f"Filename:         {filename}")
 
-        elif tlv_tag == HEADER_FILENAME:
-            filename = tlv_data[tlv_index:tlv_index + tlv_length]
-            filename = filename[:-1].decode('utf-8')
+            case Header.TIMESTAMP, timestamp:
+                timestamp = datetime.fromtimestamp(struct.unpack("> I", timestamp)[0])
 
-            print(f'Filename:         {filename}')
+                print(timestamp.strftime("Timestamp:        %Y-%m-%d %H:%M:%S"))
 
-        elif tlv_tag == HEADER_TIMESTAMP:
-            (timestamp,) = struct.unpack_from('> I', tlv_data, tlv_index)
-            timestamp = datetime.fromtimestamp(timestamp)
+            case Header.SIGNATURE_ALGORITHM | Header.SIGNATURE_MODULUS, _:
+                pass
 
-            print(timestamp.strftime('Timestamp:        %Y-%m-%d %H:%M:%S'))
+            case _, _:
+                raise ProgramError(f"Unknown header tag: {tag}")
 
-        else:
-            raise ProgramError(f'Unknown header tag: {tlv_tag}')
+        tag_index += tag_length
 
-        tlv_index += tlv_length
+    print("")
 
-    print('')
+    if not hash_algorithm:
+        raise ProgramError("Missing header hash algorithm")
 
-    if hash_algorithm is None:
-        raise ProgramError('Missing header hash algorithm')
+    if hash_algorithm not in (HashAlgorithm.SHA1, HashAlgorithm.SHA512):
+        raise ProgramError(f"Unsupported header hash algorithm: {hash_algorithm}")
 
-    if hash_algorithm not in (HASH_SHA1, HASH_SHA512):
-        raise ProgramError(f'Unsupported header hash algorithm: {hash_algorithm}')
+    if not signature_index:
+        raise ProgramError("Missing header signature")
 
-    if signature_index is None:
-        raise ProgramError('Missing header signature')
-
-    if tftp_certificate_file is None:
-        print('No certificate specified, unable to check signature')
+    if not tftp_certificate_file:
+        print("No certificate specified, unable to check signature")
         return
 
     try:
-        with open(tftp_certificate_file, 'rb') as file:
+        with open(tftp_certificate_file, "rb") as file:
             certificate = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         certificate = x509.load_pem_x509_certificate(certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {tftp_certificate_file}')
-
-    public_key = certificate.public_key()
-
-    signature = tlv_data[signature_index + 3:signature_index + 3 + signature_length]
-    tlv_data = tlv_data[:signature_index] + tlv_data[signature_index + 3 + signature_length:]
-
-    try:
-        public_key.verify(signature, tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == HASH_SHA512 else hashes.SHA1())
-
-        print('Valid signature')
-    except InvalidSignature:
-        print('Invalid signature')
-
-
-def remove_sgn_file(sgn_file):
-    try:
-        with open(sgn_file, 'rb') as file:
-            tlv_data = file.read()
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    tlv_index = 0
-
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
-
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
-
-    tlv_index += tlv_length
-
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
-
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
-
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
-
-    # Remove .sgn or .sha512
-    output_file = sgn_file[:sgn_file.rindex('.')]
-
-    try:
-        with open(output_file, 'wb') as file:
-            file.write(tlv_data[header_length:])
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    print(f'Wrote {output_file}')
-
-
-def build_sgn_file(input_file, tftp_certificate_file, hash_algorithm, filename):
-    try:
-        with open(tftp_certificate_file, 'rb') as file:
-            certificate = private_key = file.read()
-
-    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
-
-    try:
-        certificate = x509.load_pem_x509_certificate(certificate)
-    except ValueError:
-        raise ProgramError(f'No certificate in file: {tftp_certificate_file}')
+        raise ProgramError(f"No certificate in file: {tftp_certificate_file}")
 
     public_key = certificate.public_key()
 
     if not isinstance(public_key, rsa.RSAPublicKey):
-        raise ProgramError(f'No RSA public-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No RSA public-key in file: {tftp_certificate_file}")
+
+    signature = sgn_data[signature_index + 3:signature_index + 3 + signature_length]
+    sgn_data = sgn_data[:signature_index] + sgn_data[signature_index + 3 + signature_length:]
+
+    try:
+        public_key.verify(signature, sgn_data, padding.PKCS1v15(),
+            hashes.SHA512() if hash_algorithm == HashAlgorithm.SHA512 else hashes.SHA1())
+
+        print(f"Valid signature on {sgn_file}")
+    except InvalidSignature:
+        print(f"Invalid signature on {sgn_file}")
+
+
+def sign_file(input_file, tftp_certificate_file, hash_algorithm, filename):
+    try:
+        with open(tftp_certificate_file, "rb") as file:
+            certificate = private_key = file.read()
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    try:
+        certificate = x509.load_pem_x509_certificate(certificate)
+    except ValueError:
+        raise ProgramError(f"No certificate in file: {tftp_certificate_file}")
+
+    public_key = certificate.public_key()
+
+    if not isinstance(public_key, rsa.RSAPublicKey):
+        raise ProgramError(f"No RSA public-key in file: {tftp_certificate_file}")
 
     try:
         private_key = serialization.load_pem_private_key(private_key, None)
     except ValueError:
-        raise ProgramError(f'No private-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No private-key in file: {tftp_certificate_file}")
 
     if not isinstance(private_key, rsa.RSAPrivateKey):
-        raise ProgramError(f'No RSA private-key in file: {tftp_certificate_file}')
+        raise ProgramError(f"No RSA private-key in file: {tftp_certificate_file}")
 
     signature_length = private_key.key_size // 8
 
     try:
-        with open(input_file, 'rb') as file:
-            input = file.read()
+        with open(input_file, "rb") as file:
+            input_data = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    sgn_file = input_file + '.sgn'
+    sgn_file = input_file + ".sgn"
 
-    tlv_data = bytearray()
-    tlv_data += struct.pack('> B H B B', HEADER_VERSION, 2, 1, 0)
+    sgn_data = bytearray(struct.pack("> B H B B", Header.VERSION, 2, Version.SGN_MAJOR, Version.SGN_MINOR))
+    header_length_index = len(sgn_data)
 
-    header_length_index = len(tlv_data)
-    tlv_data += struct.pack('> B H H', HEADER_LENGTH, 2, 0)
+    sgn_data += struct.pack("> B H H", Header.LENGTH, 2, 0)
 
-    signer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject]).encode('utf-8') + b'\x00'
-    issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode('utf-8') + b'\x00'
+    signer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject]).encode() + b"\x00"
+    issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode() + b"\x00"
 
     serial_number = certificate.serial_number
-    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
+    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
 
-    signer_info = (struct.pack('> B H', HEADER_SIGNER_NAME, len(signer_name)) + signer_name +
-                   struct.pack('> B H', HEADER_SERIAL_NUMBER, len(serial_number)) + serial_number +
-                   struct.pack('> B H', HEADER_ISSUER_NAME, len(issuer_name)) + issuer_name)
+    signer_info = (struct.pack("> B H", Header.SIGNER_NAME, len(signer_name)) + signer_name +
+                   struct.pack("> B H", Header.SERIAL_NUMBER, len(serial_number)) + serial_number +
+                   struct.pack("> B H", Header.ISSUER_NAME, len(issuer_name)) + issuer_name)
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNER_INFO, len(signer_info)) + signer_info
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_INFO, 15)
-    tlv_data += struct.pack('> B H B', HEADER_HASH_ALGORITHM, 1, HASH_SHA512 if hash_algorithm == 'sha512' else HASH_SHA1)
+    sgn_data += struct.pack("> B H", Header.SIGNER_INFO, len(signer_info)) + signer_info
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_ALGORITHM_INFO, 8)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_ALGORITHM, 1, 0)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_MODULUS, 1, [64, 128, 256, 512].index(signature_length))
+    signature_algorithm_info = (struct.pack("> B H B", Header.SIGNATURE_ALGORITHM, 1, 0) +
+                                struct.pack("> B H B", Header.SIGNATURE_MODULUS, 1,
+                                            [64, 128, 256, 512].index(signature_length)))
+
+    signature_info = (struct.pack("> B H B", Header.HASH_ALGORITHM, 1,
+                                  HashAlgorithm.SHA512 if hash_algorithm == "sha512" else HashAlgorithm.SHA1) +
+                      struct.pack("> B H", Header.SIGNATURE_ALGORITHM_INFO,
+                                  len(signature_algorithm_info)) + signature_algorithm_info)
+
+    sgn_data += struct.pack("> B H", Header.SIGNATURE_INFO, len(signature_info)) + signature_info
 
     # Index where the signature will be inserted
-    signature_index = len(tlv_data)
+    signature_index = len(sgn_data)
+    filename = filename.encode() + b"\x00"
 
-    filename = filename.encode('utf-8') + b'\x00'
-
-    tlv_data += struct.pack('> B H', HEADER_FILENAME, len(filename)) + filename
-    tlv_data += struct.pack('> B H I', HEADER_TIMESTAMP, 4, int(time.time()))
+    sgn_data += struct.pack("> B H", Header.FILENAME, len(filename)) + filename
+    sgn_data += struct.pack("> B H I", Header.TIMESTAMP, 4, int(time.time()))
 
     # Pad to 4 byte boundary
-    while (len(tlv_data) + 3 + signature_length) % 4:
-        tlv_data.append(HEADER_PADDING)
+    while (len(sgn_data) + 3 + signature_length) % 4:
+        sgn_data.append(Header.PADDING)
 
-    header_length = len(tlv_data) + 3 + signature_length
-    struct.pack_into('> H', tlv_data, header_length_index + 3, header_length)
+    header_length = len(sgn_data) + 3 + signature_length
+    struct.pack_into("> H", sgn_data, header_length_index + 3, header_length)
 
-    tlv_data += input
+    sgn_data += input_data
 
-    tlv_data = bytes(tlv_data)
-    signature = private_key.sign(tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    signature = private_key.sign(bytes(sgn_data), padding.PKCS1v15(),
+        hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
 
     try:
-        with open(sgn_file, 'wb') as file:
-            file.write(tlv_data[:signature_index])
-            file.write(struct.pack('> B H', HEADER_SIGNATURE, len(signature)) + signature)
-            file.write(tlv_data[signature_index:])
+        with open(sgn_file, "wb") as file:
+            file.write(sgn_data[:signature_index])
+            file.write(struct.pack("> B H", Header.SIGNATURE, len(signature)) + signature)
+            file.write(sgn_data[signature_index:])
 
     except (PermissionError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    print(f'Built {sgn_file}')
+    print(f"Signed {input_file} as {sgn_file}")
+
+
+def unsign_file(sgn_file):
+    try:
+        with open(sgn_file, "rb") as file:
+            sgn_data = file.read()
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    tag_index = 0
+
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
+
+    if tag != Header.VERSION:
+        raise ProgramError(f"Tag is not header version: {tag}")
+
+    tag_index += tag_length
+
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
+
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Tag is not header length: {tag}")
+
+    header_length = struct.unpack_from("> H", sgn_data, tag_index)[0]
+    tag_index += tag_length
+
+    # Remove .sgn or .sha512
+    output_file = sgn_file[:sgn_file.rindex(".")]
+
+    try:
+        with open(output_file, "wb") as file:
+            file.write(sgn_data[header_length:])
+
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
+        raise ProgramError(f"{error.strerror}: {error.filename}")
+
+    print(f"Unsigned {sgn_file} as {output_file}")
 
 
 def main():
     try:
-        short_options = 'pbrd:F:t:H'
-        long_options = ['parse', 'build', 'remove', 'digest=', 'filename=', 'tftp=', 'help']
+        try:
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "digest=",
+                "filename=",
+                "tftp=",
+                "help"
+            ])
+        except getopt.GetoptError as error:
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'sgnfile --help' for more information")
 
-        mode = None
-        sgn_file = input_file = None
         tftp_certificate_file = None
-        hash_algorithm = 'sha1'
+        hash_algorithm = "sha1"
         filename = None
         help = False
 
-        try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
-        except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:] +
-                               '. Try \'' + os.path.basename(sys.argv[0]) + ' --help\' for more information')
-
         for option, argument in options:
-            if option in ('-p', '--parse'):
-                mode = 'parse'
+            match option, argument:
+                case "--digest", hash_algorithm:
+                    if hash_algorithm not in ("sha1", "sha512"):
+                        raise ProgramError(f"Invalid digest: {hash_algorithm}")
 
-            elif option in ('-b', '--build'):
-                mode = 'build'
-
-            elif option in ('-r', '--remove'):
-                mode = 'remove'
-
-            elif option in ('-d', '--digest'):
-                hash_algorithm = argument
-
-                if hash_algorithm not in ('sha1', 'sha512'):
-                    raise ProgramError(f'Invalid digest: {hash_algorithm}')
-
-            elif option in ('-F', '--filename'):
-                filename = argument
-
-            elif option in ('-t', '--tftp'):
-                tftp_certificate_file = argument
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--filename", filename:
+                    pass
+                case "--tftp", tftp_certificate_file:
+                    pass
+                case  "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] {SGN-FILE | FILE}\n'
-                  'Parse, build or remove (unsign) .sgn files.\n'
-                  '\n'
-                  '  -p, --parse                    parse the specified .sgn file\n'
-                  '  -b, --build                    build new .sgn file using options below\n'
-                  '  -r, --remove                   remove (unsign) a .sgn file\n'
-                  '  -d, --digest ALGORITHM         digest algorithm for signature: sha1 or sha512 (default sha1)\n'
-                  '  -F, --filename NAME            file name to store in .sgn header\n'
-                  '  -t, --tftp TFTP-CERT-FILE      signing/verifying certificate with TFTP role\n'
-                  '  -H, --help                     print this help and exit\n')
+            print("Usage: sgnfile COMMAND [OPTIONS]\n"
+                  "Parse sign or unsign .sgn files.\n"
+                  "\n"
+                  "Available COMMANDS:\n"
+                  "\n"
+                  "  sign FILE                Add a signature to file using options below\n"
+                  "  unsign SGN-FILE          Remove the signature from a .sgn file\n"
+                  "  parse SGN-FILE           Parse the specified .sgn file\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --digest ALGORITHM       Digest algorithm for signature: sha1 or sha512 (default sha1)\n"
+                  "  --filename NAME          File name to store in .sgn header\n"
+                  "  --tftp TFTP-CERT-FILE    Signing/verifying certificate with TFTP role\n"
+                  "  --help                   Print this help and exit")
 
             return
 
-        if mode is None:
-            raise ProgramError('No mode specified (either parse, build or remove). Try --help')
+        if not len(arguments):
+            raise ProgramError("No command specified. Try 'sgnfile --help' for more information")
 
-        if len(arguments):
-            sgn_file = input_file = arguments[0]
+        command = arguments.pop(0)
 
-        if mode in ('parse', 'remove'):
-            if sgn_file is None:
-                raise ProgramError('No .sgn or .sha512 file specified')
+        if command not in ("sign", "unsign", "parse"):
+            raise ProgramError(f"Invalid command: {command}")
 
-            if not sgn_file.endswith(('.sgn', '.sha512')):
-                raise ProgramError(f'File name does not end with .sgn or .sha512: {sgn_file}')
+        match command:
+            case "unsign" | "parse":
+                if not len(arguments):
+                    raise ProgramError("No .sgn file specified")
 
-            if mode == 'parse':
-                parse_sgn_file(sgn_file, tftp_certificate_file)
-            elif mode == 'remove':
-                remove_sgn_file(sgn_file)
+                sgn_file = arguments.pop(0)
 
-        elif mode == 'build':
-            if input_file is None:
-                raise ProgramError('No file specified')
+                if not sgn_file.endswith((".sgn", ".sha512")):
+                    raise ProgramError(f"File name does not end with .sgn or .sha512: {sgn_file}")
 
-            if tftp_certificate_file is None:
-                raise ProgramError('No certificate file specified')
+                match command:
+                    case "unsign":
+                        unsign_file(sgn_file)
+                    case "parse":
+                        parse_file(sgn_file, tftp_certificate_file)
 
-            if filename is None:
-                filename = os.path.basename(input_file) + '.sgn'
+            case "sign":
+                if not tftp_certificate_file:
+                    raise ProgramError("No certificate file specified")
 
-            build_sgn_file(input_file, tftp_certificate_file, hash_algorithm, filename)
+                if not len(arguments):
+                    raise ProgramError("No input file specified")
+
+                input_file = arguments.pop(0)
+
+                if not filename:
+                    filename = os.path.basename(input_file) + ".sgn"
+
+                sign_file(input_file, tftp_certificate_file, hash_algorithm, filename)
 
     except ProgramError as error:
         print(str(error), file = sys.stderr)
@@ -424,5 +437,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

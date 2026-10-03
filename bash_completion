@@ -16,8 +16,7 @@ complete -F _certhash_completion certhash
 
 _enccnf_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--parse --build --remove --digest \
-                                 --tftp --certificate --key --help" -- "$2"))
+        COMPREPLY=($(compgen -W "--digest --tftp --certificate --key --help" -- "$2"))
     elif [[ $3 = --digest ]]; then
         COMPREPLY=($(compgen -W "sha1 sha512" -- "$2"))
     else
@@ -46,7 +45,7 @@ complete -F _mkcert_completion mkcert
 
 _sgnfile_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--parse --build --remove --digest --tftp --help" -- "$2"))
+        COMPREPLY=($(compgen -W "--digest --tftp --help" -- "$2"))
     elif [[ $3 = --digest ]]; then
         COMPREPLY=($(compgen -W "sha1 sha512" -- "$2"))
     else
@@ -72,7 +71,7 @@ complete -F _stripsgn_completion stripsgn
 
 _tlvfile_completion() {
     if [[ ${2:0:1} = - ]]; then
-        COMPREPLY=($(compgen -W "--parse --build --remove --version --digest --filename \
+        COMPREPLY=($(compgen -W "--version --digest --filename \
                                  --sast --ccm --tftp --ccm-tftp --capf --app-server --tvs --help" -- "$2"))
     elif [[ $3 = --digest ]]; then
         COMPREPLY=($(compgen -W "sha1 sha512" -- "$2"))

@@ -9,11 +9,11 @@ set -o pipefail
 set -o nounset
 shopt -s extglob
 
-OPTIONS=$(getopt -n "${0##*/}" -o "c:o:u:l:s:C:b:E:y:d:f:H" \
-    -l "common:,organization:,unit:,locality:,state:,country:,bits:,key-size:,curve:,years:,digest:,output:,help" -- "$@")
+OPTIONS=$(getopt -n "${0##*/}" -o "" \
+    -l "common:,organization:,unit:,locality:,state:,country:,key-size:,curve:,years:,digest:,output:,help" -- "$@")
 
 if [[ $? -ne 0 ]]; then
-    echo "Try '${0##*/} --help' for more information"
+    echo "Try 'mkcert --help' for more information"
     exit 1
 fi
 
@@ -36,27 +36,27 @@ while [[ -n $1 ]]; do
     shift 1
 
     case "$OPTION" in
-    -c|--common)
+    --common)
         COMMON_NAME="$1"
         shift 1
         ;;
-    -o|--organization)
+    --organization)
         ORGANIZATION="$1"
         shift 1
         ;;
-    -u|--unit)
+    --unit)
         ORGANIZATIONAL_UNIT="$1"
         shift 1
         ;;
-    -l|--locality)
+    --locality)
         LOCALITY="$1"
         shift 1
         ;;
-    -s|--state)
+    --state)
         STATE="$1"
         shift 1
         ;;
-    -C|--country)
+    --country)
         COUNTRY="${1^^[A-Z]}"
         shift 1
 
@@ -65,7 +65,7 @@ while [[ -n $1 ]]; do
             exit 1
         fi
         ;;
-    -b|--bits|--key-size)
+    --key-size)
         KEY_SIZE="$1"
         shift 1
 
@@ -73,8 +73,10 @@ while [[ -n $1 ]]; do
             echo "Invalid bits: $KEY_SIZE" >&2
             exit 1
         fi
+
+        CURVE=""
         ;;
-    -E|--curve)
+    --curve)
         CURVE="$1"
         shift 1
 
@@ -82,8 +84,10 @@ while [[ -n $1 ]]; do
             echo "Invalid curve: $CURVE" >&2
             exit 1
         fi
+
+        KEY_SIZE=""
         ;;
-    -y|--years)
+    --years)
         YEARS="$1"
         shift 1
 
@@ -92,7 +96,7 @@ while [[ -n $1 ]]; do
             exit 1
         fi
         ;;
-    -d|--digest)
+    --digest)
         DIGEST="$1"
         shift 1
 
@@ -101,27 +105,28 @@ while [[ -n $1 ]]; do
             exit 1
         fi
         ;;
-    -f|--file)
+    --file)
         OUTPUT_FILE="$1"
         shift 1
         ;;
-    -H|--help)
-        echo "Usage: ${0##*/} [OPTIONS] [FILE]"
+    --help)
+        echo "Usage: mkcert [OPTIONS] [FILE]"
         echo "Create a self-signed X509 certificate."
         echo ""
-        echo "  -c, --common COMMON-NAME           common name, required"
-        echo "  -o, --organization ORGANIZATION    organization, required"
-        echo "  -u, --unit UNIT                    organizational unit, required"
-        echo "  -l, --locality LOCALITY            locality"
-        echo "  -s, --state STATE                  state or province"
-        echo "  -C, --country COUNTRY              country code"
-        echo "  -y, --years NUMBER                 number of years to sign the certificate (default 10)"
-        echo "  -b, --bits, --key-size BITS        RSA key-size (default 2048)"
-        echo "  -E, --curve CURVE                  EC name (secp256r1, secpr384r1 or secp512r1)"
-        echo "  -d, --digest DIGEST                message digest to use: sha1, sha256 or sha512 (default sha256)"
-        echo "  -f, --file FILE                    output file (default COMMON-NAME.pem)"
-        echo "  -h, --help                         print this help and exit"
+        echo "Available OPTIONS:"
         echo ""
+        echo "  --common COMMON-NAME           Common name, required"
+        echo "  --organization ORGANIZATION    Organization, required"
+        echo "  --unit UNIT                    Organizational unit, required"
+        echo "  --locality LOCALITY            Locality"
+        echo "  --state STATE                  State or province"
+        echo "  --country COUNTRY              Country code"
+        echo "  --years NUMBER                 Number of years to sign the certificate (default 10)"
+        echo "  --key-size BITS                RSA key-size (default 2048)"
+        echo "  --curve CURVE                  EC name (secp256r1, secpr384r1 or secp512r1)"
+        echo "  --digest DIGEST                Message digest to use: sha1, sha256 or sha512 (default sha256)"
+        echo "  --file FILE                    Output file (default COMMON-NAME.pem)"
+        echo "  --help                         Print this help and exit"
 
         exit 0
         ;;

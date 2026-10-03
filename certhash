@@ -5,8 +5,6 @@
 # the GNU General Public License Version 2.
 
 import sys
-import os
-import os.path
 import base64
 import getopt
 import traceback
@@ -21,65 +19,60 @@ class ProgramError(Exception):
 
 def hash_certificate(certificate_file, hash_algorithm):
     try:
-        with open(certificate_file, 'rb') as file:
+        with open(certificate_file, "rb") as file:
             certificate = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         certificate = x509.load_pem_x509_certificate(certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {certificate_file}')
+        raise ProgramError(f"No certificate in file: {certificate_file}")
 
-    hash = hashes.Hash(hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    hash = hashes.Hash(hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
     hash.update(certificate.public_bytes(serialization.Encoding.DER))
 
     certificate_hash = hash.finalize()
 
-    print(base64.b64encode(certificate_hash).decode('utf-8'))
+    print(base64.b64encode(certificate_hash).decode())
 
 
 def main():
     try:
-        short_options = 'd:H'
-        long_options = ['digest=', 'help']
+        try:
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "digest=",
+                "help"
+            ])
+        except getopt.GetoptError as error:
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'certhash --help' for more information")
 
-        hash_algorithm = 'sha1'
-        certificate_file = None
+        hash_algorithm = "sha1"
         help = False
 
-        try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
-        except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:] +
-                               '. Try \'' + os.path.basename(sys.argv[0]) + ' --help\' for more information')
-
         for option, argument in options:
-            if option in ('-d', '--digest'):
-                hash_algorithm = argument
+            match option, argument:
+                case "--digest", hash_algorithm:
+                    if hash_algorithm not in ("sha1", "sha512"):
+                        raise ProgramError(f"Invalid digest: {hash_algorithm}")
 
-                if hash_algorithm not in ('sha1', 'sha512'):
-                    raise ProgramError(f'Invalid digest: {hash_algorithm}')
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] CERT-FILE\n'
-                  'Hash an x509 certificate and output as base64.\n'
-                  '\n'
-                  '  -d, --digest ALGORITHM    digest algorithm: sha1 or sha512 (default sha1)\n'
-                  '  -H, --help                print this help and exit\n')
+            print("Usage: certhash [OPTIONS] CERT-FILE\n"
+                  "Hash an x509 certificate and output as base64.\n"
+                  "\n"
+                  "  --digest ALGORITHM    Digest algorithm: sha1 or sha512 (default sha1)\n"
+                  "  --help                Print this help and exit")
 
             return
 
-        if len(arguments):
-            certificate_file = arguments[0]
+        if not len(arguments):
+            raise ProgramError("No certificate file specified")
 
-        if certificate_file is None:
-            raise ProgramError('No certificate file specified')
-
+        certificate_file = arguments.pop(0)
         hash_certificate(certificate_file, hash_algorithm)
 
     except ProgramError as error:
@@ -93,5 +86,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

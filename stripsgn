@@ -5,98 +5,95 @@
 # the GNU General Public License Version 2.
 
 import sys
-import os
-import os.path
 import struct
 import getopt
+import enum
 import traceback
-
-
-HEADER_VERSION = 1
-HEADER_LENGTH = 2
 
 
 class ProgramError(Exception):
     pass
 
 
-def strip_sgn_file(sgn_file):
+class Header(enum.IntEnum):
+    VERSION = 1
+    LENGTH = 2
+
+
+def strip_file(sgn_file):
     try:
-        with open(sgn_file, 'rb') as file:
-            tlv_data = file.read()
+        with open(sgn_file, "rb") as file:
+            sgn_data = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    tlv_index = 0
+    tag_index = 0
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
+    if tag != Header.VERSION:
+        raise ProgramError(f"Header is not header version: {tag}")
 
     # Skip version
-    tlv_index += tlv_length
+    tag_index += tag_length
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", sgn_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Header is not header length: {tag}")
 
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_length = struct.unpack_from("> H", sgn_data, tag_index)[0]
+    tag_index += tag_length
 
     # Remove .sgn or .sha512
-    output_file = sgn_file[:sgn_file.rindex('.')]
+    output_file = sgn_file[:sgn_file.rindex(".")]
 
     try:
-        with open(output_file, 'wb') as file:
-            file.write(tlv_data[header_length:])
+        with open(output_file, "wb") as file:
+            file.write(sgn_data[header_length:])
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    print(f'Wrote {output_file}')
+    print(f"Removed signature from {output_file}")
 
 
 def main():
     try:
-        short_options = 'H'
-        long_options = ['help']
+        try:
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", ["help"])
+        except getopt.GetoptError as error:
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'stripsgn --help' for more information")
 
-        sgn_file = None
         help = False
 
-        try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
-        except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:] +
-                               '. Try \'' + os.path.basename(sys.argv[0]) + ' --help\' for more information')
-
-        for option, _ in options:
-            if option in ('-H', '--help'):
-                help = True
+        for option, argument in options:
+            match option, argument:
+                case "-H" | "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] SGN-FILE\n'
-                  'Remove .sgn header from a file.\n'
-                  '\n'
-                  '  -H, --help    print this help and exit\n')
+            print("Usage: stripsgn [OPTIONS] SGN-FILE\n"
+                  "Remove .sgn header from a file.\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --help    Print this help and exit")
 
             return
 
-        if len(arguments):
-            sgn_file = arguments[0]
+        if not len(arguments):
+            raise ProgramError("No .sgn file specified")
 
-        if sgn_file is None:
-            raise ProgramError('No .sgn file specified')
+        sgn_file = arguments.pop(0)
 
-        if not sgn_file.endswith(('.sgn', '.sha512')):
-            raise ProgramError(f'File name does not end with .sgn or .sha512: {sgn_file}')
+        if not sgn_file.endswith((".sgn", ".sha512")):
+            raise ProgramError(f"File name does not end with .sgn or .sha512: {sgn_file}")
 
-        strip_sgn_file(sgn_file)
+        strip_file(sgn_file)
 
     except ProgramError as error:
         print(str(error), file = sys.stderr)
@@ -109,5 +106,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

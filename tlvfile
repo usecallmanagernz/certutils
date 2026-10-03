@@ -12,6 +12,7 @@ import binascii
 from datetime import datetime
 import time
 import getopt
+import enum
 import traceback
 
 from cryptography import x509
@@ -20,85 +21,96 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa, ec
 
 
-HEADER_VERSION = 1
-HEADER_LENGTH = 2
-HEADER_SIGNER_INFO = 3
-HEADER_SIGNER_NAME = 4
-HEADER_SERIAL_NUMBER = 5
-HEADER_ISSUER_NAME = 6
-HEADER_SIGNATURE_INFO = 7
-HEADER_HASH_ALGORITHM = 8
-HEADER_SIGNATURE_ALGORITHM_INFO = 9
-HEADER_SIGNATURE_ALGORITHM = 10
-HEADER_SIGNATURE_MODULUS = 11
-HEADER_SIGNATURE = 12
-HEADER_PADDING = 13
-HEADER_FILENAME = 14
-HEADER_TIMESTAMP = 15
-HEADER_SIGNER_VERSION = 28
-
-RECORD_LENGTH = 1
-RECORD_DNS_NAME = 2
-RECORD_SUBJECT_NAME = 3
-RECORD_ROLE = 4
-RECORD_ISSUER_NAME = 5
-RECORD_SERIAL_NUMBER = 6
-RECORD_PUBLIC_KEY = 7
-RECORD_SIGNATURE = 8
-RECORD_CERTIFICATE = 9
-RECORD_IP_ADDRESS = 10
-RECORD_CERTIFICATE_HASH = 11
-RECORD_HASH_ALGORITHM = 12
-
-HASH_SHA1 = 1
-HASH_SHA256 = 2
-HASH_SHA512 = 3
-
-ROLE_SAST = 0
-ROLE_CCM = 1
-ROLE_CCM_TFTP = 2
-ROLE_TFTP = 3
-ROLE_CAPF = 4
-ROLE_APP_SERVER = 7
-ROLE_TVS = 21
-
-
 class ProgramError(Exception):
     pass
 
 
-def parse_tlv_file(tlv_file):
+class Header(enum.IntEnum):
+    VERSION = 1
+    LENGTH = 2
+    SIGNER_INFO = 3
+    SIGNER_NAME = 4
+    SERIAL_NUMBER = 5
+    ISSUER_NAME = 6
+    SIGNATURE_INFO = 7
+    HASH_ALGORITHM = 8
+    SIGNATURE_ALGORITHM_INFO = 9
+    SIGNATURE_ALGORITHM = 10
+    SIGNATURE_MODULUS = 11
+    SIGNATURE = 12
+    PADDING = 13
+    FILENAME = 14
+    TIMESTAMP = 15
+    SIGNER_VERSION = 28
+
+
+class Version(enum.IntEnum):
+    TLV_MAJOR = 1
+    TLV_MINOR = 2
+
+
+class Record(enum.IntEnum):
+    LENGTH = 1
+    DNS_NAME = 2
+    SUBJECT_NAME = 3
+    ROLE = 4
+    ISSUER_NAME = 5
+    SERIAL_NUMBER = 6
+    PUBLIC_KEY = 7
+    SIGNATURE = 8
+    CERTIFICATE = 9
+    IP_ADDRESS = 10
+    CERTIFICATE_HASH = 11
+    HASH_ALGORITHM = 12
+
+
+class HashAlgorithm(enum.IntEnum):
+    SHA1 = 1
+    SHA256 = 2
+    SHA512 = 3
+
+
+class Role(enum.IntEnum):
+    SAST = 0
+    CCM = 1
+    CCM_TFTP = 2
+    TFTP = 3
+    CAPF = 4
+    APP_SERVER = 7
+    TVS = 21
+
+
+def parse_file(tlv_file):
     try:
-        with open(tlv_file, 'rb') as file:
+        with open(tlv_file, "rb") as file:
             tlv_data = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    tlv_index = 0
+    tag_index = 0
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", tlv_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_VERSION:
-        raise ProgramError(f'Tag is not header version: {tlv_tag}')
+    if tag != Header.VERSION:
+        raise ProgramError(f"Tag is not header version: {tag}")
 
-    (major, minor) = struct.unpack_from('B B', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_version = ".".join(map(str, struct.unpack_from("B B", tlv_data, tag_index)))
+    tag_index += tag_length
 
-    version = f'{major}.{minor}'
-    print(f'Version:          {version}')
+    print(f"Version:          {header_version}")
 
-    (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-    tlv_index += 3
+    tag, tag_length = struct.unpack_from("> B H", tlv_data, tag_index)
+    tag_index += 3
 
-    if tlv_tag != HEADER_LENGTH:
-        raise ProgramError(f'Tag is not header length: {tlv_tag}')
+    if tag != Header.LENGTH:
+        raise ProgramError(f"Tag is not header length: {tag}")
 
-    (header_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-    tlv_index += tlv_length
+    header_length = struct.unpack_from("> H", tlv_data, tag_index)[0]
+    tag_index += tag_length
 
-    print(f'Header Length:    {header_length} bytes')
+    print(f"Header Length:    {header_length} bytes")
 
     sast_serial_number = None
     sast_certificate = None
@@ -106,508 +118,486 @@ def parse_tlv_file(tlv_file):
     signature_index = None
     signature_length = None
 
-    while tlv_index < header_length:
-        tlv_tag = tlv_data[tlv_index]
-        tlv_index += 1
+    while tag_index < header_length:
+        tag = tlv_data[tag_index]
+        tag_index += 1
 
-        if tlv_tag == HEADER_PADDING:
+        if tag == Header.PADDING:
             continue
 
-        (tlv_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-        tlv_index += 2
+        tag_length = struct.unpack_from("> H", tlv_data, tag_index)[0]
+        tag_index += 2
 
-        if tlv_tag in (HEADER_SIGNER_INFO, HEADER_SIGNATURE_INFO, HEADER_SIGNATURE_ALGORITHM_INFO):
+        if not tag_length:
+            raise ProgramError("Invalid header tag length")
+
+        if tag in (Header.SIGNER_INFO, Header.SIGNATURE_INFO, Header.SIGNATURE_ALGORITHM_INFO):
             continue
 
-        if tlv_tag == HEADER_SIGNER_VERSION:
-            (major, minor) = struct.unpack_from('B B', tlv_data, tlv_index)
+        match tag, tlv_data[tag_index:tag_index + tag_length]:
+            case Header.SIGNER_VERSION, signer_version:
+                signer_version = str(signer_version[0]) + "." + str(signer_version[1])
 
-            print(f'Signer Version:   {major}.{minor}')
+                print(f"Signer Version:   {signer_version}")
 
-        elif tlv_tag == HEADER_SIGNER_NAME:
-            signer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            signer_name = signer_name[:-1].decode('utf-8')
+            case Header.SIGNER_NAME, signer_name:
+                signer_name = signer_name[:-1].decode()
 
-            print(f'Signer Name:      {signer_name}')
+                print(f"Signer Name:      {signer_name}")
 
-        elif tlv_tag == HEADER_SERIAL_NUMBER:
-            serial_number = binascii.hexlify(tlv_data[tlv_index:tlv_index + tlv_length])
-            serial_number = serial_number.decode('utf-8')
+            case Header.SERIAL_NUMBER, serial_number:
+                serial_number = binascii.hexlify(serial_number).decode()
 
-            print(f'Serial Number:    {serial_number}')
+                print(f"Serial Number:    {serial_number}")
 
-            sast_serial_number = serial_number
+                sast_serial_number = serial_number
 
-        elif tlv_tag == HEADER_ISSUER_NAME:
-            issuer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-            issuer_name = issuer_name[:-1].decode('utf-8')
+            case Header.ISSUER_NAME, issuer_name:
+                issuer_name = issuer_name[:-1].decode()
 
-            print(f'Issuer Name:      {issuer_name}')
+                print(f"Issuer Name:      {issuer_name}")
 
-        elif tlv_tag == HEADER_HASH_ALGORITHM:
-            hash_algorithm = tlv_data[tlv_index]
+            case Header.HASH_ALGORITHM, hash_algorithm:
+                hash_algorithm = struct.unpack("B", hash_algorithm)[0]
 
-            print('Digest Algorithm: ', end = '')
+                print("Digest Algorithm: ", end = "")
 
-            if hash_algorithm == HASH_SHA1:
-                print('SHA1')
-            elif hash_algorithm == HASH_SHA512:
-                print('SHA512')
-            else:
-                print(f'{hash_algorithm}')
+                match hash_algorithm:
+                    case HashAlgorithm.SHA1:
+                        print("SHA1")
+                    case HashAlgorithm.SHA512:
+                        print("SHA512")
+                    case _:
+                        print(f"{hash_algorithm}")
 
-        elif tlv_tag in (HEADER_SIGNATURE_ALGORITHM, HEADER_SIGNATURE_MODULUS):
-            pass
+            case Header.SIGNATURE_ALGORITHM | Header.SIGNATURE_MODULUS, _:
+                pass
 
-        elif tlv_tag == HEADER_SIGNATURE:
-            signature = tlv_data[tlv_index:tlv_index + tlv_length]
+            case Header.SIGNATURE, signature:
+                print(f"Signature:        {len(signature)} bytes")
 
-            print(f'Signature:        {len(signature)} bytes')
+                signature_index = tag_index - 3
+                signature_length = tag_length
 
-            signature_index = tlv_index - 3
-            signature_length = tlv_length
+            case Header.FILENAME, filename:
+                filename = filename[:-1].decode()
 
-        elif tlv_tag == HEADER_FILENAME:
-            filename = tlv_data[tlv_index:tlv_index + tlv_length]
-            filename = filename[:-1].decode('utf-8')
+                print(f"Filename:         {filename}")
 
-            print(f'Filename:         {filename}')
+            case Header.TIMESTAMP, timestamp:
+                timestamp = datetime.fromtimestamp(struct.unpack("> I", timestamp)[0])
 
-        elif tlv_tag == HEADER_TIMESTAMP:
-            (timestamp,) = struct.unpack_from('> I', tlv_data, tlv_index)
-            timestamp = datetime.fromtimestamp(timestamp)
+                print(timestamp.strftime("Timestamp:        %Y-%m-%d %H:%M:%S"))
 
-            print(timestamp.strftime('Timestamp:        %Y-%m-%d %H:%M:%S'))
+            case _, _:
+                raise ProgramError(f"Unknown header tag: {tag}")
 
-        else:
-            raise ProgramError(f'Unknown header tag: {tlv_tag}')
+        tag_index += tag_length
 
-        tlv_index += tlv_length
+    print("")
 
-    print('')
+    if not sast_serial_number:
+        raise ProgramError("Missing header serial number")
 
-    if sast_serial_number is None:
-        raise ProgramError('Missing header serial number')
+    if not hash_algorithm:
+        raise ProgramError("Missing header hash algorithm")
 
-    if hash_algorithm is None:
-        raise ProgramError('Missing header hash algorithm')
+    if hash_algorithm not in (HashAlgorithm.SHA1, HashAlgorithm.SHA512):
+        raise ProgramError(f"Unsupported header hash algorithm: {hash_algorithm}")
 
-    if hash_algorithm not in (HASH_SHA1, HASH_SHA512):
-        raise ProgramError(f'Unsupported header hash algorithm: {hash_algorithm}')
+    if not signature_index:
+        raise ProgramError("Missing header signature")
 
-    if signature_index is None:
-        raise ProgramError('Missing header signature')
+    while tag_index < len(tlv_data):
+        record_index = tag_index
 
-    while tlv_index < len(tlv_data):
-        record_index = tlv_index
+        tag, tag_length = struct.unpack_from("> B H", tlv_data, tag_index)
+        tag_index += 3
 
-        (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-        tlv_index += 3
+        if tag != Record.LENGTH:
+            raise ProgramError(f"Tag is not record length: {tag}")
 
-        if tlv_tag != RECORD_LENGTH:
-            raise ProgramError(f'Tag is not record length: {tlv_tag}')
+        record_length = struct.unpack_from("> H", tlv_data, tag_index)[0]
+        tag_index += tag_length
 
-        (record_length,) = struct.unpack_from('> H', tlv_data, tlv_index)
-        tlv_index += tlv_length
-
-        print(f'Record Length:    {record_length} bytes')
+        print(f"Record Length:    {record_length} bytes")
 
         role = None
         serial_number = None
         certificate = None
 
-        while tlv_index < record_index + record_length:
-            (tlv_tag, tlv_length) = struct.unpack_from('> B H', tlv_data, tlv_index)
-            tlv_index += 3
+        while tag_index < record_index + record_length:
+            tag, tag_length = struct.unpack_from("> B H", tlv_data, tag_index)
+            tag_index += 3
 
-            if tlv_tag == RECORD_DNS_NAME:
-                dns_name = tlv_data[tlv_index:tlv_index + tlv_length]
-                dns_name = dns_name[:-1].decode('utf-8')
+            if not tag_length:
+                raise ProgramError("Invalid record tag length")
 
-                print(f'DNS Name:         {dns_name}')
+            match tag, tlv_data[tag_index:tag_index + tag_length]:
+                case Record.DNS_NAME, dns_name:
+                    dns_name = dns_name[:-1].decode()
 
-            elif tlv_tag == RECORD_SUBJECT_NAME:
-                subject_name = tlv_data[tlv_index:tlv_index + tlv_length]
-                subject_name = subject_name[:-1].decode('utf-8')
+                    print(f"DNS Name:         {dns_name}")
 
-                print(f'Subject Name:     {subject_name}')
+                case Record.SUBJECT_NAME, subject_name:
+                    subject_name = subject_name[:-1].decode()
 
-            elif tlv_tag == RECORD_ROLE:
-                (role,) = struct.unpack_from('> H', tlv_data, tlv_index)
+                    print(f"Subject Name:     {subject_name}")
 
-                print('Role:             ', end = '')
+                case Record.ROLE, role:
+                    role = struct.unpack("> H", role)[0]
 
-                if role == ROLE_SAST:
-                    print('SAST')
-                elif role == ROLE_CCM:
-                    print('CCM')
-                elif role == ROLE_CCM_TFTP:
-                    print('CCM+TFTP')
-                elif role == ROLE_TFTP:
-                    print('TFTP')
-                elif role == ROLE_CAPF:
-                    print('CAPF')
-                elif role == ROLE_APP_SERVER:
-                    print('APP-SERVER')
-                elif role == ROLE_TVS:
-                    print('TVS')
-                else:
-                    print(f'{role}')
+                    print("Role:             ", end = "")
 
-            elif tlv_tag == RECORD_ISSUER_NAME:
-                issuer_name = tlv_data[tlv_index:tlv_index + tlv_length]
-                issuer_name = issuer_name[:-1].decode('utf-8')
+                    match role:
+                        case Role.SAST:
+                            print("SAST")
+                        case Role.CCM:
+                            print("CCM")
+                        case Role.CCM_TFTP:
+                            print("CCM+TFTP")
+                        case Role.TFTP:
+                            print("TFTP")
+                        case Role.CAPF:
+                            print("CAPF")
+                        case Role.APP_SERVER:
+                            print("APP-SERVER")
+                        case Role.TVS:
+                            print("TVS")
+                        case _:
+                            print(f"{role}")
 
-                print(f'Issuer Name:      {issuer_name}')
+                case Record.ISSUER_NAME, issuer_name:
+                    issuer_name = issuer_name[:-1].decode()
 
-            elif tlv_tag == RECORD_SERIAL_NUMBER:
-                serial_number = binascii.hexlify(tlv_data[tlv_index:tlv_index + tlv_length])
-                serial_number = serial_number.decode('utf-8')
+                    print(f"Issuer Name:      {issuer_name}")
 
-                print(f'Serial Numer:     {serial_number}')
+                case Record.SERIAL_NUMBER, serial_number:
+                    serial_number = binascii.hexlify(serial_number).decode()
 
-            elif tlv_tag == RECORD_PUBLIC_KEY:
-                public_key = tlv_data[tlv_index:tlv_index + tlv_length]
+                    print(f"Serial Numer:     {serial_number}")
 
-                print(f'Public Key:       {len(public_key)} bytes')
+                case Record.PUBLIC_KEY, public_key:
+                    print(f"Public Key:       {len(public_key)} bytes")
+                case Record.SIGNATURE, signature:
+                    print(f"Signature:        {len(signature)} bytes")
+                case Record.CERTIFICATE, certificate:
+                    print(f"Certificate:      {len(certificate)} bytes")
 
-            elif tlv_tag == RECORD_SIGNATURE:
-                signature = tlv_data[tlv_index:tlv_index + tlv_length]
+                    try:
+                        certificate = x509.load_der_x509_certificate(certificate)
+                    except ValueError:
+                        raise ProgramError("Invalid certificate")
 
-                print(f'Signature:        {len(signature)} bytes')
+                    public_key = certificate.public_key()
 
-            elif tlv_tag == RECORD_CERTIFICATE:
-                certificate = tlv_data[tlv_index:tlv_index + tlv_length]
+                    if isinstance(public_key, rsa.RSAPublicKey):
+                        print("Key Algorithm:    RSA")
+                    elif isinstance(public_key, ec.EllipticCurvePublicKey):
+                        print("Key Algorithm:    EC")
+                    else:
+                        raise ProgramError("Unsupported record certificate type")
 
-                print(f'Certificate:      {len(certificate)} bytes')
+                    certificate_hash = certificate.fingerprint(hashes.SHA1())
+                    certificate_hash = binascii.hexlify(certificate_hash).decode()
 
-                try:
-                    certificate = x509.load_der_x509_certificate(certificate)
-                except ValueError:
-                    raise ProgramError('Invalid certificate')
+                    print(f"Certificate Hash: {certificate_hash}")
 
-                public_key = certificate.public_key()
+                case Record.CERTIFICATE_HASH, certificate_hash:
+                    certificate_hash = binascii.hexlify(certificate_hash).decode()
 
-                if isinstance(public_key, rsa.RSAPublicKey):
-                    print('Key Algorithm:    RSA')
-                elif isinstance(public_key, ec.EllipticCurvePublicKey):
-                    print('Key Algorithm:    EC')
-                else:
-                    raise ProgramError('Unsupported record certificate type')
+                    print(f"Certificate Hash: {certificate_hash}")
 
-                certificate_hash = certificate.fingerprint(hashes.SHA1())
-                certificate_hash = binascii.hexlify(certificate_hash).decode('utf-8')
+                case Record.HASH_ALGORITHM | Record.IP_ADDRESS, _:
+                    pass
 
-                print(f'Certificate Hash: {certificate_hash}')
+                case _, _:
+                    raise ProgramError(f"Unknown record tag: {tag}")
 
-            elif tlv_tag == RECORD_CERTIFICATE_HASH:
-                certificate_hash = tlv_data[tlv_index:tlv_index + tlv_length]
-                certificate_hash = binascii.hexlify(certificate_hash).decode('utf-8')
+            tag_index += tag_length
 
-                print(f'Certificate Hash: {certificate_hash}')
-
-            elif tlv_tag in (RECORD_HASH_ALGORITHM, RECORD_IP_ADDRESS):
-                pass
-
-            else:
-                raise ProgramError(f'Unknown record tag: {tlv_tag}')
-
-            tlv_index += tlv_length
-
-        if role == ROLE_SAST and serial_number == sast_serial_number:
+        if role == Role.SAST and serial_number == sast_serial_number:
             sast_certificate = certificate
 
-        print('')
+        print("")
 
-    if sast_certificate is None:
-        raise ProgramError('Missing record with role SAST')
+    if not sast_certificate:
+        raise ProgramError("Missing record with role SAST")
 
     public_key = sast_certificate.public_key()
+
+    if not isinstance(public_key, rsa.RSAPublicKey):
+        raise ProgramError("No RSA public-key in SAST certificate")
 
     signature = tlv_data[signature_index + 3:signature_index + 3 + signature_length]
     tlv_data = tlv_data[:signature_index] + tlv_data[signature_index + 3 + signature_length:]
 
     try:
-        public_key.verify(signature, tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == HASH_SHA512 else hashes.SHA1())
+        public_key.verify(signature, tlv_data, padding.PKCS1v15(),
+            hashes.SHA512() if hash_algorithm == HashAlgorithm.SHA512 else hashes.SHA1())
 
-        print('Valid signature')
+        print(f"Valid signature on {tlv_file}")
     except InvalidSignature:
-        print('Invalid signature')
+        print(f"Invalid signature on {tlv_file}")
 
 
-def build_tlv_file(tlv_file, sast_certificate_file, version, hash_algorithm, filename, certificate_records):
+def build_file(tlv_file, sast_certificate_file, signer_version, hash_algorithm, filename, certificates):
     try:
-        with open(sast_certificate_file, 'rb') as file:
+        with open(sast_certificate_file, "rb") as file:
             certificate = private_key = file.read()
 
     except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
     try:
         certificate = x509.load_pem_x509_certificate(certificate)
     except ValueError:
-        raise ProgramError(f'No certificate in file: {sast_certificate_file}')
+        raise ProgramError(f"No certificate in file: {sast_certificate_file}")
 
     public_key = certificate.public_key()
 
     if not isinstance(public_key, rsa.RSAPublicKey):
-        raise ProgramError(f'No RSA public-key in file: {sast_certificate_file}')
+        raise ProgramError(f"No RSA public-key in file: {sast_certificate_file}")
 
     try:
         private_key = serialization.load_pem_private_key(private_key, None)
     except ValueError:
-        raise ProgramError(f'No private-key in file: {sast_certificate_file}')
+        raise ProgramError(f"No private-key in file: {sast_certificate_file}")
 
     if not isinstance(private_key, rsa.RSAPrivateKey):
-        raise ProgramError(f'No RSA private-key in file: {sast_certificate_file}')
+        raise ProgramError(f"No RSA private-key in file: {sast_certificate_file}")
 
     signature_length = private_key.key_size // 8
-
-    tlv_data = bytearray()
-    tlv_data += struct.pack('> B H B B', HEADER_VERSION, 2, 1, 2)
+    tlv_data = bytearray(struct.pack("> B H B B", Header.VERSION, 2, Version.TLV_MAJOR, Version.TLV_MINOR))
 
     header_length_index = len(tlv_data)
-    tlv_data += struct.pack('> B H H', HEADER_LENGTH, 2, 0)
+    tlv_data += struct.pack("> B H H", Header.LENGTH, 2, 0)
 
-    signer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject]).encode('utf-8') + b'\x00'
-    issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode('utf-8') + b'\x00'
+    signer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject]).encode() + b"\x00"
+    issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode() + b"\x00"
 
     serial_number = certificate.serial_number
-    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
+    serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
 
-    signer_info = (struct.pack('> B H', HEADER_SIGNER_NAME, len(signer_name)) + signer_name +
-                   struct.pack('> B H', HEADER_SERIAL_NUMBER, len(serial_number)) + serial_number +
-                   struct.pack('> B H', HEADER_ISSUER_NAME, len(issuer_name)) + issuer_name)
+    signer_info = (struct.pack("> B H", Header.SIGNER_NAME, len(signer_name)) + signer_name +
+                   struct.pack("> B H", Header.SERIAL_NUMBER, len(serial_number)) + serial_number +
+                   struct.pack("> B H", Header.ISSUER_NAME, len(issuer_name)) + issuer_name)
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNER_INFO, len(signer_info)) + signer_info
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_INFO, 15)
-    tlv_data += struct.pack('> B H B', HEADER_HASH_ALGORITHM, 1, HASH_SHA512 if hash_algorithm == 'sha512' else HASH_SHA1)
+    tlv_data += struct.pack("> B H", Header.SIGNER_INFO, len(signer_info)) + signer_info
 
-    tlv_data += struct.pack('> B H', HEADER_SIGNATURE_ALGORITHM_INFO, 8)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_ALGORITHM, 1, 0)
-    tlv_data += struct.pack('> B H B', HEADER_SIGNATURE_MODULUS, 1, [64, 128, 256, 512].index(signature_length))
+    signature_algorithm_info = (struct.pack("> B H B", Header.SIGNATURE_ALGORITHM, 1, 0) +
+                                struct.pack("> B H B", Header.SIGNATURE_MODULUS, 1,
+                                            [64, 128, 256, 512].index(signature_length)))
+
+    signature_info = (struct.pack("> B H B", Header.HASH_ALGORITHM, 1,
+                                  HashAlgorithm.SHA512 if hash_algorithm == "sha512" else HashAlgorithm.SHA1) +
+                      struct.pack("> B H", Header.SIGNATURE_ALGORITHM_INFO,
+                                  len(signature_algorithm_info)) + signature_algorithm_info)
+
+    tlv_data += struct.pack("> B H", Header.SIGNATURE_INFO, len(signature_info)) + signature_info
 
     # Index where the signature will be inserted
     signature_index = len(tlv_data)
+    filename = filename.encode() + b"\x00"
 
-    filename = filename.encode('utf-8') + b'\x00'
+    tlv_data += struct.pack("> B H", Header.FILENAME, len(filename)) + filename
+    tlv_data += struct.pack("> B H I", Header.TIMESTAMP, 4, int(time.time()))
 
-    tlv_data += struct.pack('> B H', HEADER_FILENAME, len(filename)) + filename
-    tlv_data += struct.pack('> B H I', HEADER_TIMESTAMP, 4, int(time.time()))
-
-    (major, minor) = version.split('.')
-    tlv_data += struct.pack('> B H B B', HEADER_SIGNER_VERSION, 2, int(major), int(minor))
+    match signer_version:
+        case "1.0":
+            tlv_data += struct.pack("> B H B B", Header.SIGNER_VERSION, 2, 1, 0)
+        case "1.1":
+            tlv_data += struct.pack("> B H B B", Header.SIGNER_VERSION, 2, 1, 1)
 
     # Pad to 4 byte boundary
     while (len(tlv_data) + 3 + signature_length) % 4:
-        tlv_data.append(HEADER_PADDING)
+        tlv_data.append(Header.PADDING)
 
     header_length = len(tlv_data) + 3 + signature_length
-    struct.pack_into('> H', tlv_data, header_length_index + 3, header_length)
+    struct.pack_into("> H", tlv_data, header_length_index + 3, header_length)
 
-    for certificate_file, role in certificate_records:
+    for certificate_file, role in certificates:
         try:
-            with open(certificate_file, 'rb') as file:
+            with open(certificate_file, "rb") as file:
                 certificate = file.read()
 
         except (PermissionError, FileNotFoundError, IsADirectoryError) as error:
-            raise ProgramError(f'{error.strerror}: {error.filename}')
+            raise ProgramError(f"{error.strerror}: {error.filename}")
 
         try:
             certificate = x509.load_pem_x509_certificate(certificate)
         except ValueError:
-            raise ProgramError(f'No certificate in file: {certificate_file}')
+            raise ProgramError(f"No certificate in file: {certificate_file}")
 
         public_key = certificate.public_key()
 
         if not isinstance(public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey)):
-            raise ProgramError(f'No RSA or EC public-key in file: {certificate_file}')
+            raise ProgramError(f"No RSA or EC public-key in file: {certificate_file}")
 
         record_length_index = len(tlv_data)
-        tlv_data += struct.pack('> B H H', RECORD_LENGTH, 2, 0)
+        tlv_data += struct.pack("> B H H", Record.LENGTH, 2, 0)
 
-        subject_name = ','.join([attribute.rfc4514_string() for attribute in certificate.subject]).encode('utf-8') + b'\x00'
-        issuer_name = ','.join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode('utf-8') + b'\x00'
+        subject_name = ",".join([attribute.rfc4514_string() for attribute in certificate.subject]).encode() + b"\x00"
+        issuer_name = ",".join([attribute.rfc4514_string() for attribute in certificate.issuer]).encode() + b"\x00"
 
         serial_number = certificate.serial_number
-        serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = 'big')
+        serial_number = serial_number.to_bytes((serial_number.bit_length() + 7) // 8, byteorder = "big")
 
-        tlv_data += struct.pack('> B H', RECORD_SUBJECT_NAME, len(subject_name)) + subject_name
-        tlv_data += struct.pack('> B H', RECORD_ISSUER_NAME, len(issuer_name)) + issuer_name
-        tlv_data += struct.pack('> B H', RECORD_SERIAL_NUMBER, len(serial_number)) + serial_number
-
-        tlv_data += struct.pack('> B H', RECORD_ROLE, 2)
-
-        if role == 'SAST':
-            tlv_data += struct.pack('> H', ROLE_SAST)
-        elif role == 'CCM':
-            tlv_data += struct.pack('> H', ROLE_CCM)
-        elif role == 'CCM+TFTP':
-            tlv_data += struct.pack('> H', ROLE_CCM_TFTP)
-        elif role == 'TFTP':
-            tlv_data += struct.pack('> H', ROLE_TFTP)
-        elif role == 'CAPF':
-            tlv_data += struct.pack('> H', ROLE_CAPF)
-        elif role == 'APP-SERVER':
-            tlv_data += struct.pack('> H', ROLE_APP_SERVER)
-        elif role == 'TVS':
-            tlv_data += struct.pack('> H', ROLE_TVS)
-        else:
-            raise ProgramError(f'Unsupported record role: {role}')
+        tlv_data += struct.pack("> B H", Record.SUBJECT_NAME, len(subject_name)) + subject_name
+        tlv_data += struct.pack("> B H", Record.ISSUER_NAME, len(issuer_name)) + issuer_name
+        tlv_data += struct.pack("> B H", Record.SERIAL_NUMBER, len(serial_number)) + serial_number
+        tlv_data += struct.pack("> B H H", Record.ROLE, 2, role)
 
         if isinstance(public_key, rsa.RSAPublicKey):
             public_key = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.PKCS1)
         elif isinstance(public_key, ec.EllipticCurvePublicKey):
             public_key = public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-        else:
-            raise ProgramError('Unsupported certificate public-key type')
 
-        tlv_data += struct.pack('> B H', RECORD_PUBLIC_KEY, len(public_key)) + public_key
+        tlv_data += struct.pack("> B H", Record.PUBLIC_KEY, len(public_key)) + public_key
 
         signature = certificate.signature
         certificate = certificate.public_bytes(serialization.Encoding.DER)
 
-        tlv_data += struct.pack('> B H', RECORD_SIGNATURE, len(signature)) + signature
-        tlv_data += struct.pack('> B H', RECORD_CERTIFICATE, len(certificate)) + certificate
+        tlv_data += struct.pack("> B H", Record.SIGNATURE, len(signature)) + signature
+        tlv_data += struct.pack("> B H", Record.CERTIFICATE, len(certificate)) + certificate
 
         record_length = len(tlv_data) - record_length_index
-        struct.pack_into('> H', tlv_data, record_length_index + 3, record_length)
+        struct.pack_into("> H", tlv_data, record_length_index + 3, record_length)
 
-    tlv_data = bytes(tlv_data)
-    signature = private_key.sign(tlv_data, padding.PKCS1v15(), hashes.SHA512() if hash_algorithm == 'sha512' else hashes.SHA1())
+    signature = private_key.sign(bytes(tlv_data), padding.PKCS1v15(),
+        hashes.SHA512() if hash_algorithm == "sha512" else hashes.SHA1())
 
     try:
-        with open(tlv_file, 'wb') as file:
+        with open(tlv_file, "wb") as file:
             file.write(tlv_data[:signature_index])
-            file.write(struct.pack('> B H', HEADER_SIGNATURE, len(signature)) + signature)
+            file.write(struct.pack("> B H", Header.SIGNATURE, len(signature)) + signature)
             file.write(tlv_data[signature_index:])
 
     except (PermissionError, IsADirectoryError) as error:
-        raise ProgramError(f'{error.strerror}: {error.filename}')
+        raise ProgramError(f"{error.strerror}: {error.filename}")
 
-    print(f'Built {tlv_file}')
+    print(f"Built {tlv_file} with SAST certificate {sast_certificate_file}")
 
 
 def main():
     try:
-        short_options = 'pbv:d:F:s:c:C:t:A:a:T:H'
-        long_options = ['parse', 'build', 'version=', 'digest=', 'filename=', 'sast=', 'ccm=', 'ccm-tftp=', 'tftp=', 'capf=', 'app-server=', 'tvs=', 'help']
+        try:
+            options, arguments = getopt.gnu_getopt(sys.argv[1:], "", [
+                "version=",
+                "digest=",
+                "filename=",
+                "sast=",
+                "ccm=",
+                "ccm-tftp=",
+                "tftp=",
+                "capf=",
+                "app-server=",
+                "tvs=",
+                "help"
+            ])
+        except getopt.GetoptError as error:
+            raise ProgramError(error.msg[0].upper() + error.msg[1:] + ". Try 'tlvfile --help' for more information")
 
-        mode = None
-        tlv_file = None
-        version = '1.0'
-        hash_algorithm = 'sha1'
+        signer_version = "1.0"
+        hash_algorithm = "sha1"
         filename = None
-        certificate_records = []
+        certificates = []
         sast_certificate_file = None
         help = False
 
-        try:
-            options, arguments = getopt.gnu_getopt(sys.argv[1:], short_options, long_options)
-        except getopt.GetoptError as error:
-            raise ProgramError(error.msg[0].upper() + error.msg[1:] +
-                               '. Try \'' + os.path.basename(sys.argv[0]) + ' --help\' for more information')
-
         for option, argument in options:
-            if option in ('-p', '--parse'):
-                mode = 'parse'
+            match option, argument:
+                case "--version", signer_version:
+                    if signer_version not in ("1.0", "1.1"):
+                        raise ProgramError(f"Invalid version: {signer_version}")
 
-            elif option in ('-b', '--build'):
-                mode = 'build'
+                case "--digest", hash_algorithm:
+                    if hash_algorithm not in ("sha1", "sha512"):
+                        raise ProgramError(f"Invalid digest: {hash_algorithm}")
 
-            elif option in ('-v', '--version'):
-                version = argument
+                case "--filename", filename:
+                    pass
 
-                if version not in ('1.0', '1.1'):
-                    raise ProgramError(f'Invalid version: {version}')
+                case "--sast", certificate_file:
+                    certificates.append((certificate_file, Role.SAST))
 
-            elif option in ('-d', '--digest'):
-                hash_algorithm = argument
+                    # First SAST certificate is used for signing
+                    if not sast_certificate_file:
+                        sast_certificate_file = certificate_file
 
-                if hash_algorithm not in ('sha1', 'sha512'):
-                    raise ProgramError(f'Invalid digest: {hash_algorithm}')
+                case "--ccm", certificate_file:
+                    certificates.append((certificate_file, Role.CCM))
+                case "--ccm-tftp", certificate_file:
+                    certificates.append((certificate_file, Role.CCM_TFTP))
+                case "--tftp", certificate_file:
+                    certificates.append((certificate_file, Role.TFTP))
+                case "--capf", certificate_file:
+                    certificates.append((certificate_file, Role.CAPF))
+                case "--app-server", certificate_file:
+                    certificates.append((certificate_file, Role.APP_SERVER))
+                case "--tvs", certificate_file:
+                    certificates.append((certificate_file, Role.TVS))
 
-            elif option in ('-F', '--filename'):
-                filename = argument
-
-            elif option in ('-s', '--sast'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'SAST'))
-
-                # First SAST certificate is used for signing
-                if sast_certificate_file is None:
-                    sast_certificate_file = certificate_file
-
-            elif option in ('-c', '--ccm'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'CCM'))
-
-            elif option in ('-C', '--ccm-tftp'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'CCM+TFTP'))
-
-            elif option in ('-t', '--tftp'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'TFTP'))
-
-            elif option in ('-A', '--capf'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'CAPF'))
-
-            elif option in ('-a', '--app-server'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'APP-SERVER'))
-
-            elif option in ('-T', '--tvs'):
-                certificate_file = argument
-                certificate_records.append((certificate_file, 'TVS'))
-
-            elif option in ('-H', '--help'):
-                help = True
+                case "--help", "":
+                    help = True
 
         if help:
-            print('Usage: ' + os.path.basename(sys.argv[0]) + ' [OPTIONS] TLV-FILE\n'
-                  'Parse or build .tlv files.\n'
-                  '\n'
-                  '  -p, --parse                       parse the specified .tlv file\n'
-                  '  -b, --build                       build new .tlv file using options below\n'
-                  '  -v, --version VERSION             signer version: 1.0 or 1.1 (default 1.0)\n'
-                  '  -d, --digest ALGORITHM            digest algorithm for signature: sha1 or sha512 (default sha1)\n'
-                  '  -F, --filename NAME               file name to store in .tlv header\n'
-                  '  -s, --sast SAST-CERT-FILE         add certificate with SAST role\n'
-                  '  -c, --ccm CCM-CERT-FILE           add certificate with CCM role\n'
-                  '  -t, --tftp TFTP-CERT-FILE         add certificate with TFTP role\n'
-                  '  -C, --ccm-tftp CCM-CERT-FILE      add certificate with CCM+TFTP role\n'
-                  '  -A, --capf CAPF-CERT-FILE         add certificate with CAPF role\n'
-                  '  -a, --app-server APP-CERT-FILE    add certificate with APP-SERVER role\n'
-                  '  -T, --tvs TVS-CERT-FILE           add certificate with TVS role\n'
-                  '  -H, --help                        print this help and exit\n')
+            print("Usage: tlvfile COMMAND [OPTIONS]\n"
+                  "Parse or build .tlv files.\n"
+                  "\n"
+                  "Available COMMANDS:\n"
+                  "\n"
+                  "  build TLV-FILE                Build new .tlv file using options below\n"
+                  "  parse TLV-FILE                Parse the specified .tlv file\n"
+                  "\n"
+                  "Available OPTIONS:\n"
+                  "\n"
+                  "  --version VERSION             Signer version: 1.0 or 1.1 (default 1.0)\n"
+                  "  --digest ALGORITHM            Digest algorithm for signature: sha1 or sha512 (default sha1)\n"
+                  "  --filename NAME               File name to store in .tlv header\n"
+                  "  --sast SAST-CERT-FILE         Add certificate with SAST role\n"
+                  "  --ccm CCM-CERT-FILE           Add certificate with CCM role\n"
+                  "  --tftp TFTP-CERT-FILE         Add certificate with TFTP role\n"
+                  "  --ccm-tftp CCM-CERT-FILE      Add certificate with CCM+TFTP role\n"
+                  "  --capf CAPF-CERT-FILE         Add certificate with CAPF role\n"
+                  "  --app-server APP-CERT-FILE    Add certificate with APP-SERVER role\n"
+                  "  --tvs TVS-CERT-FILE           Add certificate with TVS role\n"
+                  "  --help                        Print this help and exit\n"
+                  "\n"
+                  "Options that take a CERT-FILE for a role may be specified multiple times.\n"
+                  "\n"
+                  "The first certificate with the SAST role will be used for signing.")
 
             return
 
-        if mode is None:
-            raise ProgramError('No mode specified (either parse or build). Try --help')
+        if not len(arguments):
+            raise ProgramError("No command specified. Try 'tlvfile --help' for more information")
 
-        if len(arguments):
-            tlv_file = arguments[0]
+        command = arguments.pop(0)
 
-        if tlv_file is None:
-            raise ProgramError('No .tlv file specified')
+        if command not in ("build", "parse"):
+            raise ProgramError(f"Invalid command: {command}")
 
-        if not tlv_file.endswith('.tlv'):
-            raise ProgramError(f'File name does not end with .tlv: {tlv_file}')
+        if not len(arguments):
+            raise ProgramError("No .tlv file specified")
 
-        if mode == 'parse':
-            parse_tlv_file(tlv_file)
+        tlv_file = arguments.pop(0)
 
-        elif mode == 'build':
-            if filename is None:
-                filename = os.path.basename(tlv_file)
+        if not tlv_file.endswith(".tlv"):
+            raise ProgramError(f"File name does not end with .tlv: {tlv_file}")
 
-            if sast_certificate_file is None:
-                raise ProgramError('No SAST certificate file specified')
+        match command:
+            case "build":
+                if not sast_certificate_file:
+                    raise ProgramError("No SAST certificate file specified")
 
-            build_tlv_file(tlv_file, sast_certificate_file, version, hash_algorithm, filename, certificate_records)
+                if not filename:
+                    filename = os.path.basename(tlv_file)
+
+                build_file(tlv_file, sast_certificate_file, signer_version, hash_algorithm, filename, certificates)
+
+            case "parse":
+                parse_file(tlv_file)
 
     except ProgramError as error:
         print(str(error), file = sys.stderr)
@@ -620,5 +610,5 @@ def main():
     exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
