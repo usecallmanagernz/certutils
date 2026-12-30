@@ -16,7 +16,7 @@ example usage.
 
 ## Requirements
 
-The following non-standard Python modules are required: `crytography`
+The following non-standard Python modules are required: `cryptography`
 and `lxml`.
 
 You can use the packages provided by your OS distribution or run
