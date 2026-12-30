@@ -20,7 +20,7 @@ The following non-standard Python modules are required: `crytography`
 and `lxml`.
 
 You can use the packages provided by your OS distribution or run
-`sudo pip3 install -r requirements.txt` to satisfy those dependancies.
+`sudo pip3 install -r requirements.txt` to satisfy those dependencies.
 
 ## Installation
 
